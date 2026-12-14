@@ -1,5 +1,6 @@
 import {lookupDemo} from "./demo.mjs";
-import {init, handle, mailReply, mailDomain} from "./bot.mjs";
+import {init, handle} from "./bot.mjs";
+import {enqueue,mailControl} from "./mail-queue.mjs";
 const enc = new TextEncoder();
 async function digest(value) {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(value)));
@@ -58,7 +59,7 @@ export default {
       } catch {return new Response(null,{status:503})}
     }
     const webhook = path === "/telegram";
-    if (req.method !== "POST" || (!webhook && !["/setup","/claim","/health"].includes(path))) return new Response(null,{status:404});
+    if (req.method !== "POST" || (!webhook && !["/setup","/claim","/health","/mail/pull","/mail/reserve","/mail/finish"].includes(path))) return new Response(null,{status:404});
     try {
       if (!env.CONTROL || !env.DATA_KEY) throw Error("Configuration");
       const secret = Array.from(await digest("telegram:" + env.CONTROL), b=>b.toString(16).padStart(2,"0")).join("");
@@ -66,10 +67,6 @@ export default {
         : await matches(req.headers.get("Authorization"), "Bearer " + env.CONTROL);
       if (!valid) return new Response(null,{status:403});
       const body = await req.json();
-      if (path === "/health" && body.checkMail === true) {
-        try {return Response.json({mail:!!(await mailDomain())})}
-        catch (err) {return Response.json({mail:false,status:err.status||0,type:err.name})}
-      }
       let result = await store(env, state => {
         if (path === "/health") return {value:{ready:!!state,count:state ? Object.keys(state.users).length : 0}};
         if (path === "/setup") {
@@ -83,9 +80,11 @@ export default {
           state.notices[id] = true;
           return {value:{send:true}};
         }
-        return {value:handle(state,body)};
+        const now=Date.now();
+        if(path.startsWith("/mail/")) return {value:mailControl(state,path,body,now)};
+        const reply=handle(state,body,now);
+        return {value:reply?.mail ? enqueue(state,reply,now) : reply};
       });
-      if (result?.mail) result = await mailReply(result, (fn)=>store(env, fn));
       if (!result) return new Response("OK");
       return Response.json(result,{headers:{"Cache-Control":"no-store"}});
     } catch {

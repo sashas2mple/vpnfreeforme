@@ -22,7 +22,7 @@ function harness(t,{timeout=false}={}){
 test("all button names use the same address after a lost creation response",async t=>{
   const {state,api,input,run}=harness(t,{timeout:true});
   const first=await run(input(2,"Получить VPN"));
-  assert.match(first.text,/недоступна/);
+  assert.equal(first,null);
   const address=state.users[2].box.address;
   const second=await run(input(2,"/mail"));
   assert.ok(second.text.includes(address));
@@ -58,4 +58,44 @@ test("old state is migrated before removal, and cancelled jobs cannot disclose a
   input(1,"/forget");
   assert.equal(await run(job),undefined);
   assert.ok(!api.includes("/accounts"));
+});
+
+import {enqueue,mailControl} from "../mail-queue.mjs";
+import {processMail} from "../mail-runner.mjs";
+
+test("no jobs on idle, revocation between reservation and delivery suppresses the result",async t=>{
+  const {state,input,api}=harness(t);
+  const pull=()=>mailControl(state,"/mail/pull",{},30001);
+  assert.equal(pull().job,null);
+  enqueue(state,input(2,"/mail"),30000);
+  const {job}=pull();
+  assert.equal(pull().job,null);
+  const control=async(path,body)=>{
+    if(path==="/mail/finish")input(1,"/remove 2");
+    return mailControl(state,path,body,30002);
+  };
+  await processMail(job,control,async()=>assert.fail("revoked"));
+  assert.equal(api.filter(x=>x==="/accounts").length,1);
+  assert.equal(pull().job,null);
+});
+
+test("timeout leaves the same address available to the next explicit request, no failure messages",async t=>{
+  const {state,input,api}=harness(t,{timeout:true});
+  let now=30000;
+  const control=async(path,body={})=>mailControl(state,path,body,now);
+  const request=async()=>{
+    enqueue(state,input(2,"/mail"),now);
+    return (await control("/mail/pull")).job;
+  };
+  const delivered=[];
+  const send=async value=>delivered.push(value);
+  await processMail(await request(),control,send);
+  const address=state.users["2"].box.address;
+  assert.equal(delivered.length,0);
+  assert.equal((await control("/mail/pull")).job,null);
+  now+=30000;
+  await processMail(await request(),control,send);
+  assert.equal(delivered.length,1);
+  assert.ok(delivered[0].text.includes(address));
+  assert.equal(api.filter(x=>x==="/accounts").length,1);
 });

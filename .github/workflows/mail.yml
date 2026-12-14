@@ -1,5 +1,8 @@
 name: Private mailbox
 on:
+  schedule:
+    # Consume only user requests. Checking an empty queue cannot create mailboxes or send messages.
+    - cron: '3-59/5 * * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -27,3 +30,9 @@ jobs:
       - name: Check Mail.tm without connecting to Telegram
         if: inputs.mode == 'probe'
         run: node qa/mail-smoke.mjs
+      - name: Deliver only queued personal requests
+        if: github.event_name == 'schedule' || inputs.mode == 'requests'
+        run: node mail-runner.mjs
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          VPN_CONTROL: ${{ secrets.VPN_CONTROL }}

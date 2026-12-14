@@ -150,6 +150,10 @@ export function handle(state, update, now = Date.now(), issuer = null) {
       box.lastShown = now;
       return showMailbox(state,id,box);
     }
+    if (box.pending?.expires>now && now-user.mailTime>10000) {
+      user.mailTime=now;
+      return reply("Запрос уже в очереди. Когда он будет обработан, я отвечу здесь.");
+    }
     if (box.leaseUntil > now || (user.mailTime && now-user.mailTime < 3000)) return;
     user.mailTime = now;
     box.leaseUntil = now+20000;
@@ -164,7 +168,9 @@ export function handle(state, update, now = Date.now(), issuer = null) {
   }
   if (text === "/password") return reply("Случайный пароль для сайта. Сохрани его в менеджере паролей и удали сообщение.\n\n<code>" + password() + "</code>", {parse_mode:"HTML", protect_content:true});
   if (["/start","/help","/status","/test"].includes(text) || invite) {
-    const prompt = user.url ? "Нажми «🔑 Моя ссылка», чтобы получить сохранённую подписку." :
+    const prompt = user.box?.problem ? "Сервис почты не ответил. Повтори запрос, адрес останется прежним." :
+      user.box?.pending?.expires>now ? "Запрос ожидает обработки. Я отвечу в этом чате." :
+      user.url ? "Нажми «🔑 Моя ссылка», чтобы получить сохранённую подписку." :
       user.box ? "Нажми «Временная почта», чтобы открыть свой ящик. Проверить письмо можно командой /check." :
       state.mailUsed?.[id] ? spent : how;
     return reply(prompt + (admin ? "\n\n/invite — пригласить участника\n/users — управление доступом" : ""));
@@ -222,9 +228,7 @@ const mailAPI = async (path, body, token) => {
     });
   } finally { clearTimeout(timer) }
   if(!res.ok && !(path==="accounts" && res.status===422)) {
-    const info=path==="domains" ? {format:res.headers.get("content-type"),server:res.headers.get("server"),
-      challenge:res.headers.get("cf-mitigated"),detail:(await res.text()).replace(/<[^>]*>/g," ").replace(/\s+/g," ").trim().slice(0,100)} : undefined;
-    throw Object.assign(Error("Mail unavailable"),{status:res.status,info});
+    throw Object.assign(Error("Mail unavailable"),{status:res.status});
   }
   return res.json();
 };
@@ -298,6 +302,6 @@ export async function mailReply({mail,check,id},store) {
       return message(state,id,"Письма с подтверждением пока нет. Повтори /check через минуту.");
     });
   } catch {
-    return commit(state=>message(state,id,"Почта временно недоступна. Повтори запрос позже. Другой ящик создаваться не будет."));
+    return commit((state,box)=>{ box.problem=true; return null; });
   }
 }

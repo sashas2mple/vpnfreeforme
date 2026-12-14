@@ -1,0 +1,50 @@
+import {mailReply,SITE} from "./bot.mjs";
+import {pathToFileURL} from "node:url";
+
+export async function processMail(job,control,send) {
+  const {id,mail}=job;
+  const identity={id,lease:mail.lease};
+  const mirror={users:{[id]:{box:structuredClone(mail)}}};
+  let complete=false;
+  const result=await mailReply(job,async apply=>{
+    const {value}=apply(mirror);
+    const box=mirror.users[id].box;
+    if (box.lease && typeof value==="string") {
+      const saved=await control("/mail/reserve",{...identity,address:value});
+      if (!saved.ok) return;
+    }
+    if (!box.lease) complete=true;
+    return value;
+  });
+  if(!complete) return;
+  const success=!!result && result.chat_id===id && !!mirror.users[id].box.ready && !mirror.users[id].box.problem;
+  // Atomically recheck access and consume before delivery. Never replay uncertain sends.
+  const claim=await control("/mail/finish",{...identity,success});
+  if(success && claim.ok) await send(result);
+}
+
+async function run(){
+  const {TG_BOT_TOKEN,VPN_CONTROL}=process.env;
+  if(!TG_BOT_TOKEN || !VPN_CONTROL) throw Error();
+  async function call(url,body,auth={}){
+    const res=await fetch(url,{method:"POST",headers:{"User-Agent":"VPNFreeForMe/1.0","Content-Type":"application/json",...auth},
+      body:JSON.stringify(body),signal:AbortSignal.timeout(12000),redirect:"error"});
+    if(!res.ok) throw Error();
+    return res.json();
+  }
+  const control=(path,body={})=>call(SITE+path,body,{Authorization:"Bearer "+VPN_CONTROL});
+  const send=async({method,...payload})=>{
+    if(method!=="sendMessage") throw Error();
+    const response=await call("https://api.telegram.org/bot"+TG_BOT_TOKEN+"/sendMessage",payload);
+    if(!response.ok) throw Error();
+  };
+  const deadline=Date.now()+150000;
+  for(let i=0;i<20 && Date.now()<deadline;i++){
+    const {job}=await control("/mail/pull");
+    if(!job) return;
+    await processMail(job,control,send);
+  }
+}
+if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
+  run().catch(()=>{console.error("Mail runner could not complete a request");process.exitCode=1});
+}
