@@ -87,3 +87,21 @@ test("webhook authentication, encryption, replays and idempotent notice",async()
   assert.ok((await (await call("telegram",msg(2,"/new"))).json()).text.includes(url));
   db.close();
 });
+test("Happ receives the subscription only in the fragment",async()=>{
+  const state=setup();
+  handle(state,msg(1,url));
+  const result=handle(state,msg(1,"/new"));
+  const link=new URL(result.reply_markup.inline_keyboard[0][0].url);
+  assert.equal(link.pathname,"/happ/");
+  assert.equal(link.search,"");
+  assert.equal(link.hash,"#0123456789abcdef");
+  const script=readFileSync("index.html","utf8").split("<script>")[1].split("</script>")[0];
+  const {runInNewContext}=await import("node:vm");
+  const render=hash=>{
+    const element={hidden:true};
+    runInNewContext(script,{location:{hash},history:{replaceState(){}},document:{getElementById:()=>element}});
+    return element;
+  };
+  assert.equal(render(link.hash).href,"happ://add/"+url);
+  assert.equal(render("#https://other.test").hidden,true);
+});

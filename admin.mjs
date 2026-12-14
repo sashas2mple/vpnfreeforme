@@ -1,6 +1,6 @@
-import {announcement, init} from "./bot.mjs";
+import {announcement, init, SITE} from "./bot.mjs";
 import {createHash} from "node:crypto";
-const host = "https://vpnfreeforme-bot.botanicalbracelet8.chatgpt.site";
+const host = SITE;
 const {TG_BOT_TOKEN:token, VPN_CONTROL:key, MODE:mode} = process.env;
 const api = async (route,body={})=>{
   const tg = !route.startsWith("/");
@@ -35,7 +35,7 @@ async function main(){
   }
   const health=await api("/health");
   const actual=await api("getWebhookInfo");
-  console.log("Configured:",health.ready,"Users:",health.count,"Webhook:",actual.url===url,"Pending:",actual.pending_update_count);
+  console.log("Configured:",health.ready,"Users:",health.count,"Webhook:",actual.url===url,"Pending:",actual.pending_update_count,"Last delivery error time:",actual.last_error_date || "none");
   if(mode==="check") return;
   if(!health.ready || actual.url!==url) throw Error("Not active");
   if(mode!=="announce") return;

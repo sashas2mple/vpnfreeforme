@@ -1,3 +1,4 @@
+export const SITE = "https://vpnfreeforme-bot.botanicalbracelet8.chatgpt.site";
 export const TRIAL = "https://power-vp.pro/free-trial/";
 export const ACCOUNT = "https://power-vp.pro/my/";
 const GET = "🔑 Моя ссылка";
@@ -134,8 +135,9 @@ export function handle(state, update, now = Date.now()) {
   if ([GET, "/new", "новая"].includes(text) && user.url) {
     if (user.last && now - user.last < 5000) return;
     user.last = now;
-    return reply("Твоя ссылка подписки\n<code>" + user.url + "</code>\n\nСкопируй её и добавь в Happ из буфера обмена.", {
+    return reply("Твоя ссылка подписки\n<code>" + user.url + "</code>\n\nНажми «Добавить в Happ» или скопируй ссылку в приложение.", {
       parse_mode:"HTML", protect_content:true, reply_markup:{inline_keyboard:[
+        [{text:"Добавить в Happ",url:SITE+"/happ/#"+user.url.split("/")[3]}],
         [{text:"Скопировать ссылку",copy_text:{text:user.url}}],
         [{text:"Страница подписки",url:user.url}]
       ]}

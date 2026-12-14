@@ -1,4 +1,4 @@
-import {init, handle, message, mailReply} from "./bot.mjs";
+import {init, handle, mailReply} from "./bot.mjs";
 const enc = new TextEncoder();
 async function digest(value) {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(value)));
@@ -39,6 +39,10 @@ export default {
   async fetch(req, env) {
     const path = new URL(req.url).pathname;
     if (req.method === "GET" && path === "/") return new Response("VPN • Telegram bot");
+    if (req.method === "GET" && path === "/happ/") return new Response(HAPP_PAGE, {headers:{
+      "Content-Type":"text/html; charset=utf-8", "Referrer-Policy":"no-referrer",
+      "Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
+    }});
     const webhook = path === "/telegram";
     if (req.method !== "POST" || (!webhook && !["/setup","/claim","/health"].includes(path))) return new Response(null,{status:404});
     try {

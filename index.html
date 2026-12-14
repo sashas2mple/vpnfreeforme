@@ -1,55 +1,31 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="ru">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Переход в Happ...</title>
-  <style>
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: #0f172a;
-      color: #ffffff;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      height: 100vh;
-      margin: 0;
-      text-align: center;
-      padding: 20px;
-      box-sizing: border-box;
-    }
-    .btn {
-      display: inline-block;
-      margin-top: 20px;
-      padding: 16px 32px;
-      background: #3b82f6;
-      color: #ffffff;
-      text-decoration: none;
-      border-radius: 12px;
-      font-weight: 600;
-      font-size: 18px;
-    }
-    .hint {
-      margin-top: 16px;
-      color: #94a3b8;
-      font-size: 14px;
-    }
-  </style>
-</head>
-<body>
-  <h2>Открываем приложение Happ...</h2>
-  <a id="openBtn" class="btn" href="#">🚀 Добавить в Happ</a>
-  <p class="hint">Если приложение не открылось автоматически, нажми на синюю кнопку выше</p>
-
-  <script>
-    const params = new URLSearchParams(window.location.search);
-    const url = params.get("url");
-    if (url) {
-      const deepLink = url.startsWith("happ://") ? url : "happ://add/" + url;
-      document.getElementById("openBtn").href = deepLink;
-      window.location.replace(deepLink);
-    }
-  </script>
-</body>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Добавить VPN в Happ</title>
+<style>
+:root { color-scheme: dark; font: 17px/1.5 system-ui,sans-serif; background:#0a1622; color:#f2f9ff }
+body { min-height:100svh; display:grid; place-items:center; margin:0 }
+main { width:min(88vw,25rem); padding:2rem 0 }
+h1 { line-height:1.1; font-size:2rem; letter-spacing:-.04em }
+p { color:#c1cedb }
+a { display:block; text-align:center; padding:.9rem; background:#76e6cc; color:#0a1622; font-weight:700; border-radius:.85rem; text-decoration:none }
+[hidden] { display:none }
+</style>
+<main>
+<h1>Подключить VPN</h1>
+<p id="hint">Открой эту страницу кнопкой «Добавить в Happ» из личного чата с ботом.</p>
+<a id="open" hidden>Открыть Happ</a>
+</main>
+<script>
+const sub = location.hash.slice(1);
+history.replaceState(null, "", location.pathname);
+if (/^[A-Za-z0-9_-]{8,128}$/.test(sub)) {
+  const link = document.getElementById("open");
+  link.href = "happ://add/https://s.powerhost.pro/" + sub;
+  link.hidden = false;
+  document.getElementById("hint").textContent = "Нажми кнопку и разреши открыть приложение. Если оно не запускается, вернись в Telegram, скопируй ссылку и добавь её в Happ из буфера обмена.";
+}
+</script>
 </html>
