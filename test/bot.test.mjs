@@ -85,6 +85,26 @@ test("webhook authentication, encryption, replays and idempotent notice",async()
   assert.equal(await (await call("telegram",update)).text(),"OK");
   assert.ok(!db.prepare("SELECT payload FROM bot_state").get().payload.includes(url));
   assert.ok((await (await call("telegram",msg(2,"/new"))).json()).text.includes(url));
+  const start=await (await call("telegram",msg(2,"/start"))).json();
+  const click=start.reply_markup.keyboard[0][0].text;
+  assert.equal(click,"Получить VPN");
+  const request=msg(2,click);
+  const demo=await (await call("telegram",request)).json();
+  assert.equal(demo.chat_id,"2");
+  assert.equal(demo.method,"sendMessage");
+  assert.equal(await (await call("telegram",request)).text(),"OK");
+  const page=new URL(demo.reply_markup.inline_keyboard[0][0].url);
+  const result=token=>worker.fetch(new Request("https://example.org/test/result",{
+    method:"POST",headers:{"X-Test-Ticket":token}
+  }),env);
+  assert.equal((await result("incorrect")).status,404);
+  const ticket=page.hash.slice(1);
+  const success=await result(ticket);
+  assert.equal(success.status,200);
+  assert.deepEqual(Object.keys(await success.json()),["at","expires"]);
+  assert.ok(!db.prepare("SELECT payload FROM bot_state").get().payload.includes(ticket));
+  await call("telegram",msg(2,"/forget"));
+  assert.equal((await result(ticket)).status,404);
   db.close();
 });
 test("Happ receives the subscription only in the fragment",async()=>{

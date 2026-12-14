@@ -25,7 +25,10 @@ async function main(){
     await api("/setup",{ids,username});
     await api("setWebhook",{url,secret_token:createHash("sha256").update("telegram:"+key).digest("hex"),
       allowed_updates:["message","callback_query"],max_connections:1,drop_pending_updates:!info.url});
+  }
+  if(mode==="activate" || mode==="menu"){
     await api("setMyCommands",{commands:[
+      {command:"test",description:"Получить тестовую ссылку"},
       {command:"new",description:"Моя ссылка VPN"},
       {command:"setup",description:"Как подключить VPN"},
       {command:"password",description:"Создать случайный пароль"},

@@ -1,7 +1,7 @@
 name: One-button signup (isolated test)
 on:
   push:
-    branches: [test/telegram-signup]
+    branches: [main, test/telegram-signup]
   workflow_dispatch:
 permissions:
   contents: read

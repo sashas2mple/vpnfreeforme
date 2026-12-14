@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Проверка подключения · VPN</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100svh;display:grid;place-items:center;background:#101827;color:#f5f8ff;font:17px/1.5 system-ui,-apple-system,sans-serif}
+main{width:min(88vw,25rem);padding:2rem 0}
+header,li,footer{display:flex;align-items:center;gap:.85rem}
+header{font-weight:600;letter-spacing:.06em;font-size:.85rem;color:#8ee3cd}
+svg{width:32px;height:32px}
+h1{font-size:clamp(1.8rem,8vw,2.4rem);line-height:1.15;margin:1.7rem 0 1rem;letter-spacing:-.04em}
+p{margin:.65rem 0;color:#c0cde1}
+ul{list-style:none;padding:0;margin:1.75rem 0;border-top:1px solid #304054}
+li{padding:.9rem 0;border-bottom:1px solid #304054}
+li:before{content:"✓";display:grid;place-content:center;background:#8ee3cd;color:#102526;width:1.45rem;height:1.45rem;border-radius:50%;font-size:1rem;font-weight:bold}
+footer{justify-content:space-between;color:#afc2dc;font-size:.88rem;flex-wrap:wrap}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+<header><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2 28 7v8q0 10-12 15Q4 25 4 15V7Z" stroke="currentColor" stroke-width="2" fill="none"/><path d="m10 15 4 4 8-8" stroke="currentColor" stroke-width="2.4" fill="none"/></svg>VPN · ТЕСТОВЫЙ РЕЖИМ</header>
+<h1 id="title" aria-live="polite">Проверяем ссылку…</h1>
+<p id="note"></p>
+<section hidden id="result">
+<ul><li>Тестовый ящик создан</li><li>Адрес подтверждён</li><li>Пароли совпали</li><li>Личная ссылка выдана</li></ul>
+<footer><span>Результат доступен до</span><time id="until"></time></footer>
+</section>
+</main>
+<script>
+(async()=>{
+  const ticket=location.hash.slice(1);
+  const title=document.getElementById("title"), note=document.getElementById("note");
+  function missing(){
+    title.textContent="Ссылка недействительна";
+    note.textContent="Открой последнее сообщение бота или отправь /test, чтобы повторить проверку.";
+  }
+  if(!/^[a-f0-9-]{36}$/.test(ticket)) return missing();
+  try{
+    const res=await fetch("/test/result",{method:"POST",headers:{"X-Test-Ticket":ticket},cache:"no-store"});
+    if(res.status===404) return missing();
+    if(!res.ok) throw Error();
+    const {expires}=await res.json();
+    const time=new Date(expires);
+    document.getElementById("until").textContent=time.toLocaleString("ru-RU",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});
+    title.textContent="Тест пройден";
+    note.textContent="Регистрация проверена в тестовой среде. VPN не подключён.";
+    document.getElementById("result").hidden=false;
+  }catch{
+    title.textContent="Нет ответа от сервера";
+    note.textContent="Обнови страницу через минуту.";
+  }
+})();
+</script>
+</body></html>

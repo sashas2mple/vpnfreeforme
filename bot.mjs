@@ -33,8 +33,8 @@ export function subscription(text) {
 }
 
 export function message(state, id, text, extra = {}) {
-  const keyboard = [[{text: GET}], [{text: HELP}], [{text: MAIL}, {text: CHECK}]];
-  if (id === state.admin) keyboard.push([{text: INVITE}, {text: "/users"}]);
+  const keyboard = [[{text: "Получить VPN"}]];
+
   return {
     method: "sendMessage", chat_id: id, text, link_preview_options: {is_disabled: true},
     reply_markup: {keyboard, resize_keyboard: true, is_persistent: true}, ...extra
@@ -109,12 +109,14 @@ export function handle(state, update, now = Date.now(), issuer = null) {
   user.label = ((cb || msg).from.username ? "@" + (cb || msg).from.username : (cb || msg).from.first_name || "").slice(0,64);
   if (issuer) {
     if (text === "/start" || invite || text === "/help" || text === "/status") {
-      return reply("Нажми «Получить VPN». Ссылка придёт в этот чат.", {
+      return reply("Нажми «Получить VPN», чтобы запустить тест. Ссылка на результат придёт в этот чат. Тест не подключает VPN." +
+        (admin ? "\n\n/invite — пригласить участника\n/users — управление доступом" : ""), {
         reply_markup: {keyboard: [[{text: "Получить VPN"}]], resize_keyboard: true, is_persistent: true}
       });
     }
-    if (["Получить VPN", GET, "/new"].includes(text)) return issuer.request(state, id, now);
-    return;
+    if (["Получить VPN", "/test"].includes(text) || (!user.url && [GET, "/new"].includes(text))) {
+      return issuer.request(state, id, now);
+    }
   }
   if (text === MAIL || text === CHECK || text === "/mail") {
     if (user.url) return reply("Ссылка уже сохранена. Нажми «🔑 Моя ссылка».");
@@ -126,6 +128,7 @@ export function handle(state, update, now = Date.now(), issuer = null) {
   }
   if (text === "/forget") {
     delete user.box;
+    delete user.demo;
     delete user.url;
     return reply("Ссылка удалена из бота. Чтобы убрать её из переписки, удали сообщения с ней.");
   }

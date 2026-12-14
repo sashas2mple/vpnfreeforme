@@ -1,3 +1,4 @@
+import {issueDemo,lookupDemo} from "./demo.mjs";
 import {init, handle, mailReply} from "./bot.mjs";
 const enc = new TextEncoder();
 async function digest(value) {
@@ -43,6 +44,19 @@ export default {
       "Content-Type":"text/html; charset=utf-8", "Referrer-Policy":"no-referrer",
       "Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
     }});
+    if (req.method==="GET" && path==="/test/") return new Response(TEST_PAGE,{headers:{
+      "Content-Type":"text/html; charset=utf-8","Referrer-Policy":"no-referrer","Cache-Control":"no-store",
+      "X-Robots-Tag":"noindex, nofollow",
+      "Content-Security-Policy":"default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
+    }});
+    if (req.method==="POST" && path==="/test/result") {
+      const ticket=req.headers.get("X-Test-Ticket");
+      if (!ticket || !/^[a-f0-9-]{36}$/.test(ticket)) return new Response(null,{status:404});
+      try {
+        const demo=await store(env,state=>({value:lookupDemo(state,ticket)}));
+        return Response.json(demo,{status:demo?200:404,headers:{"Cache-Control":"no-store"}});
+      } catch {return new Response(null,{status:503})}
+    }
     const webhook = path === "/telegram";
     if (req.method !== "POST" || (!webhook && !["/setup","/claim","/health"].includes(path))) return new Response(null,{status:404});
     try {
@@ -65,7 +79,7 @@ export default {
           state.notices[id] = true;
           return {value:{send:true}};
         }
-        return {value:handle(state,body)};
+        return {value:handle(state,body,Date.now(),{request:issueDemo})};
       });
       if (result?.mail) result = await mailReply(result, (fn)=>store(env, fn));
       if (!result) return new Response("OK");

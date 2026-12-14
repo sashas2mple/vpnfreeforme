@@ -6,7 +6,7 @@ on:
         description: "Проверка, подключение или однократное объявление"
         type: choice
         default: check
-        options: [check, activate, announce]
+        options: [check, activate, menu, announce]
 permissions:
   contents: read
 concurrency: telegram-admin
