@@ -1,0 +1,25 @@
+name: One-button signup (isolated test)
+on:
+  push:
+    branches: [test/telegram-signup]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  signup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: node --test
+      - name: Install Playwright
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund --no-save playwright@1.66.0
+          ./node_modules/.bin/playwright install --only-shell chromium
+      - name: Test the private button with isolated inboxes and local pages
+        run: node qa/signup.mjs

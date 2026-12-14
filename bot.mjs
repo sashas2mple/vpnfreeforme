@@ -55,7 +55,7 @@ export function announcement(state, id) {
 }
 
 // A single private update produces at most one response. Only the sender can read or change a link.
-export function handle(state, update, now = Date.now()) {
+export function handle(state, update, now = Date.now(), issuer = null) {
   const cb = update.callback_query;
   const msg = cb ? cb.message : update.message;
   const id = String(msg?.chat?.id);
@@ -107,6 +107,15 @@ export function handle(state, update, now = Date.now()) {
     }
   }
   user.label = ((cb || msg).from.username ? "@" + (cb || msg).from.username : (cb || msg).from.first_name || "").slice(0,64);
+  if (issuer) {
+    if (text === "/start" || invite || text === "/help" || text === "/status") {
+      return reply("Нажми «Получить VPN». Ссылка придёт в этот чат.", {
+        reply_markup: {keyboard: [[{text: "Получить VPN"}]], resize_keyboard: true, is_persistent: true}
+      });
+    }
+    if (["Получить VPN", GET, "/new"].includes(text)) return issuer.request(state, id, now);
+    return;
+  }
   if (text === MAIL || text === CHECK || text === "/mail") {
     if (user.url) return reply("Ссылка уже сохранена. Нажми «🔑 Моя ссылка».");
     if (text === CHECK && !user.box?.address) return reply("Сначала нажми «Временная почта».");
