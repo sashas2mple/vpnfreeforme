@@ -1,0 +1,35 @@
+name: Telegram webhook
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Проверка, подключение или однократное объявление"
+        type: choice
+        default: check
+        options: [check, activate, announce]
+permissions:
+  contents: read
+concurrency: telegram-admin
+jobs:
+  manage:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: node --test
+      - run: node admin.mjs
+        env:
+          MODE: ${{ inputs.mode }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          VPN_CONTROL: ${{ secrets.VPN_CONTROL }}
+          CHAT_ID_1: ${{ secrets.CHAT_ID_1 }}
+          CHAT_ID_2: ${{ secrets.CHAT_ID_2 }}
+          CHAT_ID_3: ${{ secrets.CHAT_ID_3 }}
+          CHAT_ID_4: ${{ secrets.CHAT_ID_4 }}
+          CHAT_ID_5: ${{ secrets.CHAT_ID_5 }}
