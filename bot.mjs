@@ -211,15 +211,24 @@ export function confirmation(msg) {
 }
 
 const mailAPI = async (path, body, token) => {
-  const res = await fetch("https://api.mail.tm/"+path, {
-    method:body?"POST":"GET", headers:{"Content-Type":"application/json",...(token && {Authorization:"Bearer "+token})},
-    body:body && JSON.stringify(body),redirect:"error",signal:AbortSignal.timeout(3500)
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(()=>controller.abort(),6000);
+  let res;
+  try {
+    res = await fetch("https://api.mail.tm/"+path, {
+      method:body?"POST":"GET",
+      headers:{Accept:["domains","messages"].includes(path) ? "application/ld+json" : "application/json",...(body && {"Content-Type":"application/json"}),...(token && {Authorization:"Bearer "+token})},
+      ...(body && {body:JSON.stringify(body)}),redirect:"manual",signal:controller.signal
+    });
+  } finally { clearTimeout(timer) }
   if(!res.ok && !(path==="accounts" && res.status===422)) throw Object.assign(Error("Mail unavailable"),{status:res.status});
   return res.json();
 };
 export async function mailDomain() {
-  const domain=(await mailAPI("domains"))["hydra:member"].find(x=>x.isActive && !x.isPrivate)?.domain;
+  const data=await mailAPI("domains");
+  const domains=data["hydra:member"] ?? data.member ?? data;
+  if (!Array.isArray(domains)) throw Error("Unexpected mail response");
+  const domain=domains.find(x=>x.isActive && !x.isPrivate)?.domain;
   if (!domain || !/^[a-z0-9.-]+$/i.test(domain)) throw Error("No mail domain");
   return domain;
 }

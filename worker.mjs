@@ -68,7 +68,7 @@ export default {
       const body = await req.json();
       if (path === "/health" && body.checkMail === true) {
         try {return Response.json({mail:!!(await mailDomain())})}
-        catch (err) {return Response.json({mail:false,status:err.status||0})}
+        catch (err) {return Response.json({mail:false,status:err.status||0,type:err.name})}
       }
       let result = await store(env, state => {
         if (path === "/health") return {value:{ready:!!state,count:state ? Object.keys(state.users).length : 0}};

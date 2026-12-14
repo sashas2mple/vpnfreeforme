@@ -8,6 +8,7 @@ function harness(t,{timeout=false}={}){
   const input=(id,text)=>handle(state,{update_id:++update_id,message:{from:{id},chat:{id,type:"private"},text}},update_id*30000);
   const api=[];
   t.mock.method(globalThis,"fetch",async (url,opts)=>{
+    assert.equal(opts.redirect,"manual");
     const path=new URL(url).pathname;
     api.push(path);
     if(path==="/domains")return Response.json({"hydra:member":[{domain:"mail.test",isActive:true}]});
