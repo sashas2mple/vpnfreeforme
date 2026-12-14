@@ -17,7 +17,7 @@ test("private, authorized, own chat only",()=>{
   assert.ok(!s.users["3"]);
   const group=msg(1,"/new"); group.message.chat.type="group";
   assert.equal(handle(s,group),undefined);
-  assert.ok(!handle(s,msg(2,"/new")).text.includes(url));
+  assert.ok(!JSON.stringify(handle(s,msg(2,"/new"))).includes(url));
   const q={update_id:701,callback_query:{from:{id:2},message:msg(1,"").message,data:"reissue_1"}};
   assert.equal(handle(s,q),undefined);
   q.callback_query.from.id=1;
@@ -65,7 +65,7 @@ test("mailbox is personal and reusable, no calls to live services",async t=>{
   assert.ok(!s.users[1].url);
   assert.equal(new Set(Array.from({length:100},password)).size,100);
 });
-test("webhook authentication, encryption, replays and idempotent notice",async()=>{
+test("webhook authentication, encryption, replays and idempotent notice",async t=>{
   const db=new DatabaseSync(":memory:");
   db.exec(readFileSync("drizzle/0000_state.sql","utf8"));
   const env={DATA_KEY:"data",CONTROL:"sample",DB:{prepare(sql){
@@ -87,24 +87,30 @@ test("webhook authentication, encryption, replays and idempotent notice",async()
   assert.ok((await (await call("telegram",msg(2,"/new"))).json()).text.includes(url));
   const start=await (await call("telegram",msg(2,"/start"))).json();
   const click=start.reply_markup.keyboard[0][0].text;
-  assert.equal(click,"Получить VPN");
-  const request=msg(2,click);
-  const demo=await (await call("telegram",request)).json();
-  assert.equal(demo.chat_id,"2");
-  assert.equal(demo.method,"sendMessage");
+  assert.equal(click,"🔑 Моя ссылка");
+  let count=0;
+  t.mock.method(globalThis,"fetch",async url=>{
+    if(url.endsWith("/accounts")) count++;
+    if(url.endsWith("/domains")) return Response.json({"hydra:member":[{domain:"mail.test",isActive:true}]});
+    return Response.json({token:"sample"});
+  });
+  const menu=await (await call("telegram",msg(1,"/start"))).json();
+  const key=menu.reply_markup.keyboard[0][0].text;
+  assert.equal(key,"Временная почта");
+  const request=msg(1,key);
+  const results=await Promise.all([call("telegram",request),call("telegram",msg(1,"/mail"))]);
+  const responses=await Promise.all(results.map(r=>r.text()));
+  assert.equal(responses.filter(r=>r==="OK").length,1);
+  const reply=JSON.parse(responses.find(r=>r!=="OK"));
+  assert.equal(reply.chat_id,"1");
+  assert.match(reply.text,/@mail.test/);
+  assert.equal(reply.method,"sendMessage");
+  assert.equal(count,1);
   assert.equal(await (await call("telegram",request)).text(),"OK");
-  const page=new URL(demo.reply_markup.inline_keyboard[0][0].url);
-  const result=token=>worker.fetch(new Request("https://example.org/test/result",{
-    method:"POST",headers:{"X-Test-Ticket":token}
-  }),env);
-  assert.equal((await result("incorrect")).status,404);
-  const ticket=page.hash.slice(1);
-  const success=await result(ticket);
-  assert.equal(success.status,200);
-  assert.deepEqual(Object.keys(await success.json()),["at","expires"]);
-  assert.ok(!db.prepare("SELECT payload FROM bot_state").get().payload.includes(ticket));
-  await call("telegram",msg(2,"/forget"));
-  assert.equal((await result(ticket)).status,404);
+  await call("telegram",msg(1,"/forget"));
+  await call("setup",config);
+  assert.match((await (await call("telegram",msg(1,"/mail"))).json()).text,/второй нельзя/);
+  assert.equal(count,1);
   db.close();
 });
 test("Happ receives the subscription only in the fragment",async()=>{
