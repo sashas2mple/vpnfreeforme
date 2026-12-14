@@ -28,12 +28,14 @@ async function main(){
   }
   if(mode==="activate" || mode==="menu"){
     await api("setMyCommands",{commands:[
-      {command:"mail",description:"Моя временная почта"},
+      {command:"newmail",description:"Создать новый почтовый ящик"},
+      {command:"boxes",description:"Мои ящики"},
+      {command:"mail",description:"Текущий ящик"},
       {command:"check",description:"Проверить письмо POWER.VPN"},
       {command:"new",description:"Моя ссылка VPN"},
       {command:"setup",description:"Как подключить VPN"},
       {command:"password",description:"Создать случайный пароль"},
-      {command:"forget",description:"Удалить данные без сброса лимита"},
+      {command:"forget",description:"Удалить из бота все ящики и ссылку"},
       {command:"start",description:"Открыть меню"}
     ]});
   }

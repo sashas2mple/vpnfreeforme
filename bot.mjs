@@ -3,6 +3,9 @@ export const TRIAL = "https://power-vp.pro/free-trial/";
 export const ACCOUNT = "https://power-vp.pro/my/";
 const GET = "🔑 Моя ссылка";
 const MAIL = "Временная почта";
+const CREATE = "Новая почта";
+const BOXES = "Мои ящики";
+const GENERATE = "Случайный пароль";
 const CHECK = "Проверить письмо";
 const HELP = "Как подключить VPN";
 const INVITE = "Пригласить";
@@ -33,7 +36,8 @@ export function subscription(text) {
 }
 
 export function message(state, id, text, extra = {}) {
-  const keyboard = [[{text: state.users[id]?.url ? GET : MAIL}]];
+  const keyboard = [[{text: CREATE},{text: BOXES}],[{text: GENERATE}]];
+  if (state.users[id]?.url) keyboard.push([{text:GET}]);
 
   return {
     method: "sendMessage", chat_id: id, text, link_preview_options: {is_disabled: true},
@@ -41,29 +45,44 @@ export function message(state, id, text, extra = {}) {
   };
 }
 
-const how = "Нажми «Временная почта». Я создам один ящик для твоего Telegram ID и сгенерирую пароль. Повторное нажатие покажет тот же адрес.\n\nДля оформления VPN открой POWER.VPN, укажи этот адрес и нажми «Проверить письмо» здесь. Если подписка уже есть, пришли её ссылку в этот чат.";
+const how = "«Новая почта» создаёт отдельный временный ящик и предлагает пароль для сайта. «Мои ящики» открывает твои адреса.\n\n«Случайный пароль» сразу выдаёт новый пароль. Он не меняет данные ящиков.";
 const links = {reply_markup: {inline_keyboard: [
   [{text:"Открыть POWER.VPN", url: TRIAL}, {text:"Личный кабинет", url: ACCOUNT}]
 ]}};
-const spent = "Ящик для этого Telegram ID уже выдавался. Создать второй нельзя.";
 export function announcement(state, id) {
-  return message(state, id, "Автоматическая рассылка отключена. Через /start можно получить один временный почтовый ящик или открыть сохранённую подписку.");
-}
-
-function rememberMailbox(state,id) {
-  if (state.users[id]?.box) (state.mailUsed ??= {})[id] = true;
+  return message(state, id, "Рассылки по таймеру отключены. Отправь /start, чтобы открыть меню.");
 }
 
 function showMailbox(state,id,box) {
   return message(state,id,
-    "Твой временный адрес Mail.tm\n<code>"+box.address+"</code>\n\n"+
-    "Пароль для сайта, если понадобится\n<code>"+box.sitePassword+"</code>\n\n"+
-    "Открой POWER.VPN, укажи адрес и вернись сюда за письмом. Повторно получить другой ящик нельзя. Для платной подписки используй постоянную почту.\nhttps://mail.tm/",
+    "Твоя временная почта\n<code>"+box.address+"</code>\n\n"+
+    "Случайный пароль для сайта\n<code>"+box.sitePassword+"</code>\n\n"+
+    "Для важных аккаунтов используй постоянную почту. Сервис временной почты — https://mail.tm/",
     {protect_content:true,parse_mode:"HTML",reply_markup:{inline_keyboard:[
       [{text:"Скопировать адрес",copy_text:{text:box.address}}],
-      [{text:"Открыть POWER.VPN",url:TRIAL}],
-      [{text:CHECK,callback_data:"check_mail"}]
+      [{text:"Скопировать пароль",copy_text:{text:box.sitePassword}}],
+      [{text:CHECK,callback_data:"check:"+box.local}]
     ]}});
+}
+
+function listMailboxes(state,id,page) {
+  const user=state.users[id];
+  const boxes=[user.box,...(user.history || [])].filter(box=>box?.address && box.ready);
+  if(!boxes.length) return message(state,id,user.box?.pending
+    ? "Создание ящика ещё в очереди." : "Пока нет готовых ящиков. Нажми «Новая почта».");
+  const size=6;
+  const last=Math.ceil(boxes.length/size)-1;
+  page=Math.min(page,last);
+  const rows=boxes.slice(page*size,(page+1)*size).map(box=>[
+    {text:box.address,callback_data:"box:"+box.local}
+  ]);
+  const nav=[];
+  if(page>0) nav.push({text:"Назад",callback_data:"boxes:"+(page-1)});
+  if(page<last) nav.push({text:"Дальше",callback_data:"boxes:"+(page+1)});
+  if(nav.length) rows.push(nav);
+  return message(state,id,"Мои ящики · "+boxes.length+"\nВыбери адрес, чтобы открыть его.",{
+    protect_content:true,reply_markup:{inline_keyboard:rows}
+  });
 }
 
 // A single private update produces at most one response. Only the sender can read or change a link.
@@ -74,8 +93,11 @@ export function handle(state, update, now = Date.now(), issuer = null) {
   if (!Number.isSafeInteger(update.update_id) || msg?.chat?.type !== "private" ||
       !idPattern.test(id) || String((cb || msg)?.from?.id) !== id ||
       state.seen.includes(update.update_id)) return;
-  if (cb && !["reissue", "reissue_" + id, "mine", "check_mail"].includes(cb.data)) return;
-  const text = cb ? (cb.data==="check_mail" ? CHECK : GET) : (msg.text || "").trim();
+  const action=cb?.data || "";
+  const selected=action.match(/^(box|check):([a-f0-9]{18})$/);
+  const page=action.match(/^boxes:(\d{1,8})$/);
+  if (cb && !selected && !page && !["reissue", "reissue_" + id, "mine", "check_mail"].includes(action)) return;
+  const text = cb ? (selected?.[1]==="check" || action==="check_mail" ? CHECK : GET) : (msg.text || "").trim();
   if (!text) return;
   const admin = id === state.admin;
   const reply = (s, extra) => message(state, id, s, extra);
@@ -95,7 +117,7 @@ export function handle(state, update, now = Date.now(), issuer = null) {
   }
   remember();
   const user = state.users[id];
-  rememberMailbox(state,id);
+  delete state.mailUsed; // Retire the old lifetime limit, including on previously cleared accounts.
   if (admin) {
     if (text === "/invite" || text === INVITE) {
       for (const [key, expiry] of Object.entries(state.invites)) if (expiry <= now) delete state.invites[key];
@@ -115,7 +137,6 @@ export function handle(state, update, now = Date.now(), issuer = null) {
         state.users[target] ??= {};
         return reply("Доступ открыт для " + target + ". Попроси отправить /start.");
       }
-      rememberMailbox(state,target);
       delete state.users[target];
       return reply("Доступ закрыт для " + target + ".");
     }
@@ -132,53 +153,67 @@ export function handle(state, update, now = Date.now(), issuer = null) {
       return issuer.request(state, id, now);
     }
   }
-  const mine = [GET,"Получить VPN","/new","новая"].includes(text);
-  if (text === MAIL || text === "/mail" || text === CHECK || text === "/check" || (mine && !user.url)) {
-    const check = text === CHECK || text === "/check";
-    if (!user.box) {
-      if (state.mailUsed?.[id]) return reply(spent);
-      if (check) return reply("Сначала нажми «Временная почта».");
-      if (user.url) return reply("Ссылка уже сохранена. Нажми «🔑 Моя ссылка».");
-      user.box = {local: randomToken().slice(0,18), password:password(), sitePassword:password()};
-      rememberMailbox(state,id);
-    }
-    const box = user.box;
-    // Legacy records stored the address only after successful authentication.
-    if (box.address && box.ready === undefined) box.ready=true;
-    if (box.ready && !check) {
-      if (box.lastShown && now-box.lastShown < 3000) return;
-      box.lastShown = now;
-      return showMailbox(state,id,box);
-    }
-    if (box.pending?.expires>now && now-user.mailTime>10000) {
+  const mine=[GET,"Получить VPN","/new","новая"].includes(text);
+  // State from the first release stored an address only after successful login.
+  if (user.box?.address && user.box.ready===undefined) user.box.ready=true;
+  if (page || [BOXES,"/boxes"].includes(text)) return listMailboxes(state,id,Number(page?.[1] || 0));
+  if (selected?.[1]==="box") {
+    const box=[user.box,...(user.history || [])].find(b=>b?.local===selected[2]);
+    return box?.ready ? showMailbox(state,id,box) : reply("Этот адрес больше недоступен.");
+  }
+  if (action==="check_mail" && user.history?.length) return listMailboxes(state,id,0);
+  const create=[CREATE,"/newmail"].includes(text);
+  const check=[CHECK,"/check"].includes(text);
+  if (create || check || [MAIL,"/mail"].includes(text)) {
+    const active=user.box;
+    const busy=active?.pending?.expires>now || active?.leaseUntil>now;
+    if (!create && !check && active?.ready) return showMailbox(state,id,active);
+    if (busy) {
+      if (now-user.mailTime<3000) return;
       user.mailTime=now;
-      return reply("Запрос уже в очереди. Когда он будет обработан, я отвечу здесь.");
+      return reply("Почтовый запрос уже в очереди. Дождись ответа, затем можно создать ещё один ящик.");
     }
-    if (box.leaseUntil > now || (user.mailTime && now-user.mailTime < 3000)) return;
-    user.mailTime = now;
-    box.leaseUntil = now+20000;
-    box.lease = randomToken();
-    return {mail:structuredClone(box),check,id};
+    if (check && selected && selected[2]!==active?.local) {
+      const index=user.history?.findIndex(b=>b.local===selected[2]) ?? -1;
+      if (index<0) return reply("Этот адрес больше недоступен.");
+      // Keep the queue's active box consistent with the button on the original message.
+      const [requested]=user.history.splice(index,1);
+      if(active?.ready) user.history.unshift(active);
+      user.box=requested;
+    }
+    if (check && !user.box?.ready) return reply("Сначала создай ящик или открой один из «Моих ящиков».");
+    if (create || !user.box) {
+      if (active?.ready) (user.history ??= []).unshift(active);
+      user.box={local:randomToken().slice(0,18),password:password(),sitePassword:password()};
+    }
+    user.mailTime=now;
+    user.box.leaseUntil=now+20000;
+    user.box.lease=randomToken();
+    return {mail:structuredClone(user.box),check,id};
   }
   if (text === "/forget") {
     delete user.box;
+    delete user.history;
+    delete user.mailTime;
     delete user.demo;
     delete user.url;
-    return reply("Данные удалены из бота. Лимит одного ящика сохраняется. Сообщения в чате можно удалить отдельно.");
+    return reply("Ссылку и данные всех ящиков удалил из бота. Сообщения в Telegram можно удалить отдельно.");
   }
-  if (text === "/password") return reply("Случайный пароль для сайта. Сохрани его в менеджере паролей и удали сообщение.\n\n<code>" + password() + "</code>", {parse_mode:"HTML", protect_content:true});
+  if (text===GENERATE || text==="/password") {
+    const value=password();
+    return reply("Случайный пароль\n<code>"+value+"</code>\n\nСохрани его в менеджере паролей и удали сообщение.",{
+      parse_mode:"HTML",protect_content:true,
+      reply_markup:{inline_keyboard:[[{text:"Скопировать пароль",copy_text:{text:value}}]]}
+    });
+  }
   if (["/start","/help","/status","/test"].includes(text) || invite) {
-    const prompt = user.box?.problem ? "Сервис почты не ответил. Повтори запрос, адрес останется прежним." :
-      user.box?.pending?.expires>now ? "Запрос ожидает обработки. Я отвечу в этом чате." :
-      user.url ? "Нажми «🔑 Моя ссылка», чтобы получить сохранённую подписку." :
-      user.box ? "Нажми «Временная почта», чтобы открыть свой ящик. Проверить письмо можно командой /check." :
-      state.mailUsed?.[id] ? spent : how;
-    return reply(prompt + (admin ? "\n\n/invite — пригласить участника\n/users — управление доступом" : ""));
+    const status=user.box?.problem ? "Почта не ответила. Повтори /mail для создания или /check для проверки письма.\n\n" :
+      user.box?.pending?.expires>now ? "Почтовый запрос ещё в очереди.\n\n" : "";
+    return reply(status+how+(admin ? "\n\n/invite — пригласить участника\n/users — управление доступом" : ""));
   }
   const url = subscription(text);
   if (url) {
     user.url = url;
-    delete user.box;
     delete user.last;
     return reply("Сохранил твою ссылку. Нажми «🔑 Моя ссылка», чтобы получить её.", {protect_content:true});
   }
@@ -193,7 +228,7 @@ export function handle(state, update, now = Date.now(), issuer = null) {
       ]}
     });
   }
-  if ([HELP, "/setup"].includes(text)) return reply(how, links);
+  if (mine || [HELP, "/setup"].includes(text)) return reply("Пришли свою ссылку подписки, чтобы сохранить её и открыть в Happ.",links);
   if (/^(https?:|happ:)/i.test(text)) return reply("Нужна ссылка подписки вида https://s.powerhost.pro/… из кабинета. Ссылку из письма открывай самостоятельно.", links);
 }
 

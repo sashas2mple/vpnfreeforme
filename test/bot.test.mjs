@@ -87,8 +87,7 @@ test("webhook authentication, encryption, replays and idempotent notice",async t
   assert.ok(!db.prepare("SELECT payload FROM bot_state").get().payload.includes(url));
   assert.ok((await (await call("telegram",msg(2,"/new"))).json()).text.includes(url));
   const start=await (await call("telegram",msg(2,"/start"))).json();
-  const click=start.reply_markup.keyboard[0][0].text;
-  assert.equal(click,"🔑 Моя ссылка");
+  assert.ok(start.reply_markup.keyboard.flat().some(b=>b.text==="🔑 Моя ссылка"));
   let count=0;
   t.mock.method(globalThis,"fetch",async url=>{
     if(url.endsWith("/accounts")) count++;
@@ -97,7 +96,7 @@ test("webhook authentication, encryption, replays and idempotent notice",async t
   });
   const menu=await (await call("telegram",msg(1,"/start"))).json();
   const key=menu.reply_markup.keyboard[0][0].text;
-  assert.equal(key,"Временная почта");
+  assert.equal(key,"Новая почта");
   const request=msg(1,key);
   const results=await Promise.all([call("telegram",request),call("telegram",msg(1,"/mail"))]);
   const responses=await Promise.all(results.map(r=>r.text()));
@@ -121,7 +120,9 @@ test("webhook authentication, encryption, replays and idempotent notice",async t
   assert.equal(await (await call("telegram",request)).text(),"OK");
   await call("telegram",msg(1,"/forget"));
   await call("setup",config);
-  assert.match((await (await call("telegram",msg(1,"/mail"))).json()).text,/второй нельзя/);
+  assert.match((await (await call("telegram",msg(1,"/newmail"))).json()).text,/Запрос принят/);
+  const second=(await control("/mail/pull")).job;
+  assert.notEqual(second.mail.local,job.mail.local);
   assert.equal(count,1);
   db.close();
 });
