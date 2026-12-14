@@ -1,0 +1,29 @@
+name: Private mailbox
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Проверить почтовый сервис или обработать запросы участников"
+        type: choice
+        default: probe
+        options: [probe, requests]
+permissions:
+  contents: read
+concurrency:
+  group: vpn-mail
+  cancel-in-progress: false
+jobs:
+  mail:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Check Mail.tm without connecting to Telegram
+        if: inputs.mode == 'probe'
+        run: node qa/mail-smoke.mjs

@@ -217,11 +217,15 @@ const mailAPI = async (path, body, token) => {
   try {
     res = await fetch("https://api.mail.tm/"+path, {
       method:body?"POST":"GET",
-      headers:{Accept:["domains","messages"].includes(path) ? "application/ld+json" : "application/json",...(body && {"Content-Type":"application/json"}),...(token && {Authorization:"Bearer "+token})},
+      headers:{"User-Agent":"vpnfreeforme/1.0 (+https://github.com/sashas2mple/vpnfreeforme)",Accept:["domains","messages"].includes(path) ? "application/ld+json" : "application/json",...(body && {"Content-Type":"application/json"}),...(token && {Authorization:"Bearer "+token})},
       ...(body && {body:JSON.stringify(body)}),redirect:"manual",signal:controller.signal
     });
   } finally { clearTimeout(timer) }
-  if(!res.ok && !(path==="accounts" && res.status===422)) throw Object.assign(Error("Mail unavailable"),{status:res.status});
+  if(!res.ok && !(path==="accounts" && res.status===422)) {
+    const info=path==="domains" ? {format:res.headers.get("content-type"),server:res.headers.get("server"),
+      challenge:res.headers.get("cf-mitigated"),detail:(await res.text()).replace(/<[^>]*>/g," ").replace(/\s+/g," ").trim().slice(0,100)} : undefined;
+    throw Object.assign(Error("Mail unavailable"),{status:res.status,info});
+  }
   return res.json();
 };
 export async function mailDomain() {

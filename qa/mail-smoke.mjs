@@ -1,0 +1,24 @@
+import {init,handle,mailReply} from '../bot.mjs';
+const state=init(["1"],"test");
+const go=async(text,n)=>{
+  const data=handle(state,{update_id:n,message:{from:{id:1},chat:{id:1,type:"private"},text}},10000*n);
+  return data?.mail?mailReply(data,async fn=>fn(state).value):data;
+}
+const realFetch=globalThis.fetch
+let created,token,calls=0;
+globalThis.fetch=async (url,opts)=>{
+ const res=await realFetch(url,opts)
+ console.log(new URL(url).pathname,res.status)
+ if(url.endsWith('/accounts')) calls++;
+ if(res.ok && url.endsWith('/accounts'))created=(await res.clone().json()).id
+ if(res.ok && url.endsWith('/token'))token=(await res.clone().json()).token
+ return res
+}
+try {
+ const a=await go("/mail",1);
+ const b=await go("Временная почта",2);
+ console.log("Ready:",state.users[1].box.ready,"Same address:",a.text===b.text,"Single creation:",calls===1)
+ if(!state.users[1].box.ready || a.text!==b.text || calls!==1 || !(await go("/check",3)).text.includes("пока нет"))process.exitCode=1;
+}finally{
+ if(created && token)console.log("Discarded test mailbox:",(await realFetch("https://api.mail.tm/accounts/"+created,{method:'DELETE',headers:{Authorization:"Bearer "+token}})).ok)
+}
