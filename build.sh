@@ -1,6 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 dest=${1:?Sites project folder}
+script_dir=$(cd "$(dirname "$0")" && pwd)
+if [[ "$dest" != /* ]]; then dest="$PWD/$dest"; fi
+cd "$script_dir"
 mkdir -p "$dest/worker" "$dest/drizzle/meta"
 cat bot.mjs > "$dest/worker/index.js"
 node -e 'console.log("const HAPP_PAGE = "+JSON.stringify(require("fs").readFileSync("index.html","utf8"))+";")' >> "$dest/worker/index.js"

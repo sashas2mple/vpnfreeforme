@@ -34,10 +34,11 @@ footer{justify-content:space-between;color:#afc2dc;font-size:.88rem;flex-wrap:wr
 <script>
 (async()=>{
   const ticket=location.hash.slice(1);
+  history.replaceState(null,"",location.pathname);
   const title=document.getElementById("title"), note=document.getElementById("note");
   function missing(){
     title.textContent="Ссылка недействительна";
-    note.textContent="Открой последнее сообщение бота или отправь /test, чтобы повторить проверку.";
+    note.textContent="Открой последнее сообщение тестового бота или отправь ему /test, чтобы повторить проверку.";
   }
   if(!/^[a-f0-9-]{36}$/.test(ticket)) return missing();
   try{
@@ -52,7 +53,7 @@ footer{justify-content:space-between;color:#afc2dc;font-size:.88rem;flex-wrap:wr
     document.getElementById("result").hidden=false;
   }catch{
     title.textContent="Нет ответа от сервера";
-    note.textContent="Обнови страницу через минуту.";
+    note.textContent="Через минуту открой ссылку заново из сообщения бота.";
   }
 })();
 </script>

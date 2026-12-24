@@ -8,7 +8,7 @@ const realFetch=globalThis.fetch
 let created,token,calls=0;
 globalThis.fetch=async (url,opts)=>{
  const res=await realFetch(url,opts)
- console.log(new URL(url).pathname,res.status)
+ console.log(new URL(url).pathname.split("/")[1],res.status)
  if(url.endsWith('/accounts')) calls++;
  if(res.ok && url.endsWith('/accounts'))created=(await res.clone().json()).id
  if(res.ok && url.endsWith('/token'))token=(await res.clone().json()).token
@@ -17,8 +17,16 @@ globalThis.fetch=async (url,opts)=>{
 try {
  const a=await go("/mail",1);
  const b=await go("Временная почта",2);
- console.log("Ready:",state.users[1].box.ready,"Same address:",a.text===b.text,"Single creation:",calls===1)
- if(!state.users[1].box.ready || a.text!==b.text || calls!==1 || !(await go("/check",3)).text.includes("пока нет"))process.exitCode=1;
+ const same=!!a && !!b && a.text===b.text;
+ console.log("Ready:",state.users[1].box.ready,"Same address:",same,"Single creation:",calls===1)
+ if(!state.users[1].box.ready || !same || calls!==1 || !(await go("/check",3))?.text.includes("пока нет"))process.exitCode=1;
 }finally{
- if(created && token)console.log("Discarded test mailbox:",(await realFetch("https://api.mail.tm/accounts/"+created,{method:'DELETE',headers:{Authorization:"Bearer "+token}})).ok)
+ globalThis.fetch=realFetch;
+ if(created && token && /^[a-z0-9-]+$/i.test(created)){
+   const removed=await realFetch("https://api.mail.tm/accounts/"+created,{
+     method:"DELETE",redirect:"error",signal:AbortSignal.timeout(6000),headers:{Authorization:"Bearer "+token}
+   }).then(res=>res.ok,()=>false);
+   console.log("Discarded test mailbox:",removed);
+   if(!removed) process.exitCode=1;
+ }
 }

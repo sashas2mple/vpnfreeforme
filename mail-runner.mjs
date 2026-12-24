@@ -1,9 +1,26 @@
-import {mailReply,SITE} from "./bot.mjs";
+import {mailReply,subscription,subscriptionMessage,SITE} from "./bot.mjs";
+import {runAutoVpn} from "./vpn-runner.mjs";
+import {appendFileSync} from "node:fs";
 import {pathToFileURL} from "node:url";
 
-export async function processMail(job,control,send) {
+export async function processMail(job,control,send,issue=runAutoVpn) {
   const {id,mail}=job;
   const identity={id,lease:mail.lease};
+  if (job.autoVpn) {
+    let url=null;
+    try {
+      url=subscription(await issue(job,control));
+    } catch (err) {
+      console.warn(err?.stage ? "VPN step failed: "+err.stage : "VPN request could not be completed");
+    }
+    const claim=await control("/mail/finish",{...identity,success:!!url,url});
+    if (url && claim.ok) await send(subscriptionMessage(id,url));
+    else if (claim.accepted) await send({
+      method:"sendMessage",chat_id:id,protect_content:true,
+      text:"Не удалось получить ссылку автоматически. Нажми /getvpn, чтобы продолжить. Если заявка уже отправлена, бот покажет её почту для ручного подтверждения."
+    });
+    return;
+  }
   const mirror={users:{[id]:{box:structuredClone(mail)}}};
   let complete=false;
   const result=await mailReply(job,async apply=>{
@@ -38,11 +55,17 @@ async function run(){
     const response=await call("https://api.telegram.org/bot"+TG_BOT_TOKEN+"/sendMessage",payload);
     if(!response.ok) throw Error();
   };
-  const deadline=Date.now()+150000;
+  const autoVpn=!process.argv.includes("--mail-only");
+  const deadline=Date.now()+(autoVpn ? 120000 : 60000);
+  let needsBrowser=false;
   for(let i=0;i<20 && Date.now()<deadline;i++){
-    const {job}=await control("/mail/pull");
-    if(!job) return;
+    const {job,vpnPending}=await control("/mail/pull",{autoVpn});
+    if (vpnPending) needsBrowser=true;
+    if(!job) break;
     await processMail(job,control,send);
+  }
+  if (!autoVpn && needsBrowser && process.env.GITHUB_OUTPUT) {
+    appendFileSync(process.env.GITHUB_OUTPUT,"vpn=true\n");
   }
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){

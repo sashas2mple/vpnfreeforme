@@ -12,6 +12,7 @@ async function matches(value, expected) {
 }
 
 async function store(env, action) {
+  if (!env.DATA_KEY) throw Error("Missing data key");
   const key = await crypto.subtle.importKey("raw",await digest(env.DATA_KEY),"AES-GCM",false,["encrypt","decrypt"]);
   for (let i=0;i<5;i++) {
     const row = await env.DB.prepare("SELECT revision,payload FROM bot_state WHERE id=1").first();
@@ -37,12 +38,28 @@ async function store(env, action) {
   throw Error("Write contention");
 }
 
+async function dispatchMail(env) {
+  const {GH_REPO,GH_DISPATCH_TOKEN}=env;
+  if (!GH_DISPATCH_TOKEN || !/^[\w-]+\/[\w.-]+$/.test(GH_REPO)) return;
+  try {
+    const response=await fetch("https://api.github.com/repos/"+GH_REPO+"/dispatches",{
+      method:"POST",redirect:"error",signal:AbortSignal.timeout(8000),
+      headers:{"User-Agent":"VPNFreeForMe/1.0",Accept:"application/vnd.github+json",
+        Authorization:"Bearer "+GH_DISPATCH_TOKEN,"Content-Type":"application/json"},
+      body:JSON.stringify({event_type:"run-vpn"})
+    });
+    if (!response.ok) console.warn("Queue dispatch HTTP",response.status);
+  } catch {
+    console.warn("Queue dispatch failed, scheduled pickup remains enabled");
+  }
+}
+
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const path = new URL(req.url).pathname;
     if (req.method === "GET" && path === "/") return new Response("VPN • Telegram bot");
     if (req.method === "GET" && path === "/happ/") return new Response(HAPP_PAGE, {headers:{
-      "Content-Type":"text/html; charset=utf-8", "Referrer-Policy":"no-referrer",
+      "Content-Type":"text/html; charset=utf-8", "Referrer-Policy":"no-referrer","Cache-Control":"no-store",
       "Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
     }});
     if (req.method==="GET" && path==="/test/") return new Response(TEST_PAGE,{headers:{
@@ -59,14 +76,16 @@ export default {
       } catch {return new Response(null,{status:503})}
     }
     const webhook = path === "/telegram";
-    if (req.method !== "POST" || (!webhook && !["/setup","/claim","/health","/mail/pull","/mail/reserve","/mail/finish"].includes(path))) return new Response(null,{status:404});
+    const controls=["/setup","/claim","/health","/mail/pull","/mail/reserve","/mail/start","/mail/current","/mail/finish"];
+    if (req.method !== "POST" || (!webhook && !controls.includes(path))) return new Response(null,{status:404});
     try {
       if (!env.CONTROL || !env.DATA_KEY) throw Error("Configuration");
       const secret = Array.from(await digest("telegram:" + env.CONTROL), b=>b.toString(16).padStart(2,"0")).join("");
       const valid = webhook ? await matches(req.headers.get("X-Telegram-Bot-Api-Secret-Token"),secret)
         : await matches(req.headers.get("Authorization"), "Bearer " + env.CONTROL);
       if (!valid) return new Response(null,{status:403});
-      const body = await req.json();
+      const body = await req.json().catch(()=>null);
+      if (!body || typeof body!=="object" || Array.isArray(body)) return new Response(null,{status:400});
       let result = await store(env, state => {
         if (path === "/health") return {value:{ready:!!state,count:state ? Object.keys(state.users).length : 0}};
         if (path === "/setup") {
@@ -83,8 +102,14 @@ export default {
         const now=Date.now();
         if(path.startsWith("/mail/")) return {value:mailControl(state,path,body,now)};
         const reply=handle(state,body,now);
-        return {value:reply?.mail ? enqueue(state,reply,now) : reply};
+        return {value:reply?.mail ? {dispatch:true,reply:enqueue(state,reply,now)} : reply};
       });
+      // store() may retry the action. Dispatch only for the winning DB revision.
+      if (webhook && result?.dispatch) {
+        if (ctx?.waitUntil) ctx.waitUntil(dispatchMail(env));
+        else await dispatchMail(env);
+        result=result.reply;
+      }
       if (!result) return new Response("OK");
       return Response.json(result,{headers:{"Cache-Control":"no-store"}});
     } catch {

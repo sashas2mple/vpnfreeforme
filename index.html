@@ -21,9 +21,12 @@ a { display:block; text-align:center; padding:.9rem; background:#76e6cc; color:#
 <script>
 const sub = location.hash.slice(1);
 history.replaceState(null, "", location.pathname);
-if (/^[A-Za-z0-9_-]{8,128}$/.test(sub)) {
+const target = /^s\.(?:powerhost|powernord)\.pro\/[A-Za-z0-9_-]{8,128}$/.test(sub)
+  ? "https://" + sub
+  : /^[A-Za-z0-9_-]{8,128}$/.test(sub) ? "https://s.powerhost.pro/" + sub : null;
+if (target) {
   const link = document.getElementById("open");
-  link.href = "happ://add/https://s.powerhost.pro/" + sub;
+  link.href = "happ://add/" + target;
   link.hidden = false;
   document.getElementById("hint").textContent = "Нажми кнопку и разреши открыть приложение. Если оно не запускается, вернись в Telegram, скопируй ссылку и добавь её в Happ из буфера обмена.";
 }

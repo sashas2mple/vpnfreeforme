@@ -1,54 +1,80 @@
-import {message} from "./bot.mjs";
+import {message,releaseTask,subscription} from "./bot.mjs";
 
 // The webhook persists a user action. Only a private button press can create work.
 export function enqueue(state,job,now) {
   const box=state.users[job.id].box;
-  box.pending={check:job.check,expires:now+86400000};
+  box.pending={check:job.check,autoVpn:!!job.autoVpn,expires:now+86400000};
   box.leaseUntil=box.pending.expires;
   delete box.problem;
+  if (job.autoVpn) return message(state,job.id,
+    "Запрос на пробный VPN принят. Пришлю результат в этот чат. Время зависит от очереди GitHub и доставки письма. Статус — /status.");
   return message(state,job.id,job.check
     ? "Проверю письмо и отвечу в этом чате. Время ожидания зависит от очереди GitHub."
     : "Запрос принят. Пришлю адрес в этот чат после обработки в GitHub. Повторно нажимать кнопку не нужно.");
 }
 
-export function mailControl(state,path,body,now) {
-  if (path==="/mail/pull") {
-    for(const [id,user] of Object.entries(state.users)) {
-      const box=user.box;
-      if (!box?.pending) continue;
-      const task=box.pending;
-      if(task.expires<=now){
-        delete box.pending;
-        delete box.leaseUntil;
-        delete box.lease;
-        continue;
-      }
-      if(task.runningUntil>now) continue;
-      task.runningUntil=now+120000;
-      box.lease=crypto.randomUUID();
-      return {job:{id,check:task.check,mail:structuredClone(box)}};
+function pull(state,canRunVpn,now) {
+  let vpnPending=false;
+  for (const [id,user] of Object.entries(state.users)) {
+    const box=user.box;
+    const task=box?.pending;
+    if (!task) continue;
+    if (task.runningUntil>now && task.expires>now) continue;
+    // If a runner died after requesting a trial, preserve the mailbox for manual recovery.
+    if (task.expires<=now || (task.autoVpn && box.vpnRequested)) {
+      releaseTask(box);
+      box.problem=task.autoVpn ? "vpn" : true;
+      continue;
     }
-    return {job:null};
+    // Legacy and mail-only runners must never consume a browser job.
+    if (task.autoVpn && !canRunVpn) {
+      vpnPending=true;
+      continue;
+    }
+    task.runningUntil=Math.min(task.expires,now+(task.autoVpn ? 180000 : 120000));
+    box.lease=crypto.randomUUID();
+    return {job:{id,check:task.check,autoVpn:!!task.autoVpn,mail:structuredClone(box)},vpnPending};
   }
-  const box=state.users[body.id]?.box;
-  if(!box?.pending || box.lease!==body.lease || box.pending.runningUntil<=now || !box.pending.runningUntil ||
-     box.pending.expires<=now) return {ok:false};
-  if(path==="/mail/reserve"){
+  return {job:null,vpnPending};
+}
+
+export function mailControl(state,path,body,now) {
+  if (path==="/mail/pull") return pull(state,body.autoVpn===true,now);
+  const user=state.users[body.id];
+  const box=user?.box;
+  const task=box?.pending;
+  if (!task || !box.lease || box.lease!==body.lease || !(task.runningUntil>now) ||
+      !(task.expires>now)) return {ok:false};
+  if (path==="/mail/reserve") {
     if(typeof body.address!=="string" || !body.address.startsWith(box.local+"@") ||
        !/^[a-z0-9]+@[a-z0-9.-]+$/i.test(body.address) || (box.address && box.address!==body.address)) return {ok:false};
-    box.address=body.address;
-    box.ready=false;
+    if (!box.address) {
+      box.address=body.address;
+      box.ready=false;
+    }
     return {ok:true};
   }
-  if(path!=="/mail/finish") return {ok:false};
-  const ok=!!body.success && !!box.address;
-  delete box.pending;
-  delete box.lease;
-  delete box.leaseUntil;
+  if (path==="/mail/start") {
+    // Commit before the form submission, so an ambiguous response never causes a second trial.
+    if (!task.autoVpn || !box.address || box.vpnRequested || user.url) return {ok:false};
+    box.ready=true;
+    box.vpnRequested=true;
+    return {ok:true};
+  }
+  if (path==="/mail/current") return {ok:!!(task.autoVpn && box.vpnRequested && !user.url)};
+  if (path!=="/mail/finish") return {ok:false};
+  const url=task.autoVpn && box.vpnRequested && !user.url ? subscription(body.url) : null;
+  const ok=body.success===true && !!box.address && (task.autoVpn ? !!url : body.url===undefined);
+  releaseTask(box);
   if(ok) {
     box.ready=true;
     box.lastShown=now;
     delete box.problem;
-  } else box.problem=true;
-  return {ok};
+    if (url) {
+      user.url=url;
+      delete user.last;
+    }
+  } else box.problem=task.autoVpn ? "vpn" : true;
+  // Only the current, consumed lease may send a failure notice.
+  return {ok,accepted:true};
 }

@@ -14,7 +14,7 @@ const api = async (route,body={})=>{
   return tg ? json.result : json;
 };
 async function main(){
-  if (!key || !token || !process.env.CHAT_ID_1) throw Error("Missing secrets");
+  if (!key || !token || !process.env.CHAT_ID_1?.trim()) throw Error("Missing secrets");
   const ids=[...new Set([1,2,3,4,5].map(i=>process.env["CHAT_ID_"+i]?.trim()).filter(Boolean))];
   const {username}=await api("getMe");
   const state=init(ids,username);
@@ -28,10 +28,12 @@ async function main(){
   }
   if(mode==="activate" || mode==="menu"){
     await api("setMyCommands",{commands:[
+      {command:"getvpn",description:"Получить VPN или открыть свою ссылку"},
       {command:"newmail",description:"Создать новый почтовый ящик"},
       {command:"boxes",description:"Мои ящики"},
       {command:"mail",description:"Текущий ящик"},
       {command:"check",description:"Проверить письмо POWER.VPN"},
+      {command:"status",description:"Проверить состояние запроса"},
       {command:"new",description:"Моя ссылка VPN"},
       {command:"setup",description:"Как подключить VPN"},
       {command:"password",description:"Создать случайный пароль"},
