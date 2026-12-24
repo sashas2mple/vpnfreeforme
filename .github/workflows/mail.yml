@@ -8,10 +8,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "probe — почта, vpn-probe — реальная пробная регистрация, requests — очередь"
+        description: "requests — очередь, listen — ожидать заявку 10 минут, probe — почта, vpn-probe — реальная регистрация"
         type: choice
         default: probe
-        options: [probe, vpn-probe, requests]
+        options: [probe, vpn-probe, requests, listen]
 permissions:
   contents: read
 concurrency:
@@ -21,7 +21,7 @@ jobs:
   mail:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: ${{ inputs.mode == 'listen' && 20 || 10 }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -34,9 +34,10 @@ jobs:
         run: node qa/mail-smoke.mjs
       - name: Deliver mailbox requests and check for queued VPN work
         id: mailbox
-        if: github.event_name == 'schedule' || github.event_name == 'repository_dispatch' || inputs.mode == 'requests'
+        if: github.event_name == 'schedule' || github.event_name == 'repository_dispatch' || inputs.mode == 'requests' || inputs.mode == 'listen'
         run: node mail-runner.mjs --mail-only
         env:
+          WAIT_FOR_VPN: ${{ inputs.mode == 'listen' }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           VPN_CONTROL: ${{ secrets.VPN_CONTROL }}
       - name: Install Playwright only for browser work

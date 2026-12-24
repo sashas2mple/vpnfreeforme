@@ -1,6 +1,7 @@
 import {mailReply,subscription,subscriptionMessage,SITE} from "./bot.mjs";
 import {runAutoVpn} from "./vpn-runner.mjs";
 import {appendFileSync} from "node:fs";
+import {setTimeout as sleep} from "node:timers/promises";
 import {pathToFileURL} from "node:url";
 
 export async function processMail(job,control,send,issue=runAutoVpn) {
@@ -56,13 +57,22 @@ async function run(){
     if(!response.ok) throw Error();
   };
   const autoVpn=!process.argv.includes("--mail-only");
-  const deadline=Date.now()+(autoVpn ? 120000 : 60000);
+  // Only an explicit manual listen run waits, never scheduled or dispatched runs.
+  const waitForVpn=!autoVpn && process.env.WAIT_FOR_VPN==="true";
+  const deadline=Date.now()+(waitForVpn ? 600000 : autoVpn ? 120000 : 60000);
   let needsBrowser=false;
-  for(let i=0;i<20 && Date.now()<deadline;i++){
+  let handled=0;
+  if (waitForVpn) console.log("Waiting up to 10 minutes for queued VPN work");
+  while(handled<20 && Date.now()<deadline){
     const {job,vpnPending}=await control("/mail/pull",{autoVpn});
     if (vpnPending) needsBrowser=true;
-    if(!job) break;
-    await processMail(job,control,send);
+    if(job) {
+      await processMail(job,control,send);
+      handled++;
+    } else if(waitForVpn && !needsBrowser) {
+      await sleep(10000);
+    } else break;
+    if (waitForVpn && needsBrowser) break;
   }
   if (!autoVpn && needsBrowser && process.env.GITHUB_OUTPUT) {
     appendFileSync(process.env.GITHUB_OUTPUT,"vpn=true\n");
