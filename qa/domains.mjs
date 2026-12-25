@@ -1,10 +1,10 @@
 // Read-only diagnosis. No bot, private mailbox, Worker or credentials are involved.
 let usable=false;
-for (const provider of ["mail.tm","mail.gw"]) {
-  const accept="application/ld+json";
+for (const provider of ["mail.tm","duckmail.sbs"]) {
+  const accept=provider==="mail.tm" ? "application/ld+json" : "application/json";
   const result={provider};
   try {
-    const response=await fetch("https://api."+provider+"/domains",{
+    const response=await fetch("https://api."+provider+"/domains"+(provider==="mail.tm" ? "?page=1" : ""),{
       headers:{Accept:accept,"User-Agent":"vpnfreeforme/1.0 (+https://github.com/sashas2mple/vpnfreeforme)"},
       signal:AbortSignal.timeout(8000),redirect:"manual"
     });
@@ -17,7 +17,9 @@ for (const provider of ["mail.tm","mail.gw"]) {
       result.format=Array.isArray(data) ? "array" : Object.keys(data).slice(0,10);
       if (Array.isArray(list)) {
         result.fields=Object.keys(list[0] || {});
-        result.active=list.filter(d=>d?.isActive && !d.isPrivate && /^[a-z0-9.-]+$/i.test(d.domain)).length;
+        result.total=list.length;
+        result.public=list.filter(d=>d && !d.isPrivate && /^[a-z0-9.-]+$/i.test(d.domain)).length;
+        result.active=list.filter(d=>d && d.isActive!==false && !d.isPrivate && /^[a-z0-9.-]+$/i.test(d.domain)).length;
         usable ||= result.active>0;
       }
     }
