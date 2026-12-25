@@ -8,18 +8,31 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "requests — очередь, listen — ожидать заявку 10 минут, probe — почта, vpn-probe — реальная регистрация"
+        description: "domains — доступность почты без регистрации, requests — очередь, listen — ждать 10 минут, probe и vpn-probe создают аккаунты"
         type: choice
-        default: probe
-        options: [probe, vpn-probe, requests, listen]
+        default: domains
+        options: [domains, probe, vpn-probe, requests, listen]
 permissions:
   contents: read
 concurrency:
   group: vpn-mail
   cancel-in-progress: false
 jobs:
+  domains:
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'domains'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Read public Mail.tm domain metadata only
+        run: node qa/domains.mjs
   mail:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.mode != 'domains'
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.mode == 'listen' && 20 || 10 }}
     steps:
