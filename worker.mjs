@@ -76,7 +76,7 @@ export default {
       } catch {return new Response(null,{status:503})}
     }
     const webhook = path === "/telegram";
-    const controls=["/setup","/claim","/health","/mail/pull","/mail/reserve","/mail/start","/mail/current","/mail/password","/mail/finish"];
+    const controls=["/setup","/claim","/health","/mail/pull","/mail/reserve","/mail/start","/mail/report","/mail/current","/mail/password","/mail/finish"];
     if (req.method !== "POST" || (!webhook && !controls.includes(path))) return new Response(null,{status:404});
     try {
       if (!env.CONTROL || !env.DATA_KEY) throw Error("Configuration");

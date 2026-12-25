@@ -28,7 +28,7 @@ async function main(){
   }
   if(mode==="activate" || mode==="menu"){
     await api("setMyCommands",{commands:[
-      {command:"getvpn",description:"Получить VPN или открыть свою ссылку"},
+      {command:"getvpn",description:"Начать новую заявку VPN с новой почтой"},
       {command:"newmail",description:"Создать новый почтовый ящик"},
       {command:"boxes",description:"Мои ящики"},
       {command:"mail",description:"Текущий ящик"},

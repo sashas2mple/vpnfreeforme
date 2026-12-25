@@ -49,10 +49,45 @@ test("private VPN job, one delivery, reusable subscription and no duplicate sign
   assert.equal(delivery.length,1);
   assert.equal(delivery[0].chat_id,"2");
   assert.equal(delivery[0].protect_content,true);
-  assert.deepEqual(input("/getvpn"),delivery[0]);
+  assert.deepEqual(input("/new"),delivery[0]);
   assert.equal(control("/mail/finish",{...identity,success:true,url:saved}).ok,false);
   assert.equal(user.url,nord);
   assert.equal(pull(),null);
+});
+
+test("a new request keeps the saved URL and only the current job can report once",async t=>{
+  const {user,control,send,delivery,input,pull,now,state}=fixture(t);
+  const first=reserve(pull(),control);
+  assert.ok(control("/mail/start",first).ok);
+  assert.ok(control("/mail/finish",{...first,success:true,url:saved}).ok);
+  const original=user.box;
+  const request=input("⚡ Получить VPN");
+  assert.notEqual(request.mail.local,original.local);
+  assert.equal(request.mail.address,undefined);
+  assert.equal(request.resume,false);
+  assert.equal(user.history[0],original);
+  enqueue(state,request,now);
+  const next=pull();
+  const current=reserve(next,control);
+  const report={outcome:"rejected",http:422,notices:["Форма отклонена"]};
+  const write=id=>control("/mail/report",{...id,...report});
+  assert.equal(write(current).ok,false);
+  assert.ok(control("/mail/start",current).ok);
+  assert.equal(write(first).ok,false);
+  assert.ok(write(current).ok);
+  assert.equal(write(current).ok,false);
+  assert.match(input("/status").text,/HTTP 422/);
+  assert.ok(!JSON.stringify(state).includes("Форма отклонена"));
+  await processMail(next,control,send,async(job,call,{onForm})=>{
+    Object.assign(job.mail,{address:user.box.address,vpnRequested:true});
+    await onForm(report);
+    throw Object.assign(Error(),{stage:"form response",reason:"rejected"});
+  });
+  assert.match(delivery[0].text,/HTTP 422/);
+  assert.match(delivery[0].text,/Форма отклонена/);
+  assert.equal(delivery[0].chat_id,"2");
+  assert.equal(user.url,saved);
+  assert.ok(JSON.stringify(input("/new")).includes(saved));
 });
 
 test("only a current VPN lease can write a valid subscription",t=>{
@@ -69,7 +104,10 @@ test("only a current VPN lease can write a valid subscription",t=>{
   assert.ok(control("/mail/start",fresh,later).ok);
   assert.equal(control("/mail/finish",{...fresh,success:true,url:"https://power-app.io/confirm"},later).ok,false);
   assert.equal(user.url,undefined);
-  assert.equal(input("/getvpn").mail.address,next.mail.address);
+  const freshRequest=input("/getvpn");
+  assert.notEqual(freshRequest.mail.local,next.mail.local);
+  assert.equal(freshRequest.mail.address,undefined);
+  assert.equal(user.history[0].address,next.mail.address);
   assert.equal(pull(later),null);
 });
 
@@ -102,7 +140,9 @@ test("no second submission after a crash, even when the lease expires",t=>{
   const id=reserve(pull(),control);
   assert.ok(control("/mail/start",id).ok);
   assert.equal(pull(now+180000),null);
-  assert.equal(input("/getvpn").mail.address,user.box.address);
+  const previous=user.box;
+  assert.notEqual(input("/getvpn").mail.local,previous.local);
+  assert.equal(user.history[0].address,previous.address);
 });
 
 test("a legacy submitted trial resumes by mail only, with a fresh password and one result",async t=>{
@@ -111,7 +151,7 @@ test("a legacy submitted trial resumes by mail only, with a fresh password and o
   assert.ok(control("/mail/start",initial).ok);
   assert.ok(control("/mail/finish",{...initial,success:false}).accepted);
   const {address,sitePassword}=user.box;
-  const request=input("/getvpn");
+  const request=handle(state,{update_id:999,callback_query:{from:{id:2},message:{chat:{id:2,type:"private"}},data:"resume:"+user.box.local}},now);
   assert.equal(request.mail.address,address);
   assert.equal(request.mail.vpnRequested,true);
   assert.match(enqueue(state,request,now).text,/Форму повторно не отправляю/);
@@ -173,5 +213,5 @@ test("failure notice is private, consumed once and never contains exception deta
   assert.equal(delivery[0].protect_content,true);
   assert.ok(!JSON.stringify(delivery).includes(nord));
   assert.equal(user.url,undefined);
-  assert.equal(input("/getvpn").mail.local,job.mail.local);
+  assert.notEqual(input("/getvpn").mail.local,job.mail.local);
 });

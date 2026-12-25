@@ -1,5 +1,6 @@
 import {setTimeout as sleep} from "node:timers/promises";
 import {findConfirmation,openMailbox,providerPage,subscription,TRIAL} from "./bot.mjs";
+import {submitAndObserve} from "./trial-report.mjs";
 
 // A rendered success heading is optional. The trusted confirmation email is authoritative.
 async function waitForMail(inbox,signal,form) {
@@ -11,8 +12,6 @@ async function waitForMail(inbox,signal,form) {
       deadline.throwIfAborted();
       const link=await findConfirmation(inbox,deadline,seen);
       if (link) return link;
-      const problem=await form?.problem();
-      if (problem) throw Object.assign(Error("Form needs attention"),{reason:problem});
       await sleep(4000,null,{signal:deadline});
     }
   } catch(err) {
@@ -25,7 +24,7 @@ function checkPage(page) {
   if (!providerPage(new URL(page.url()))) throw Error("Unexpected page");
 }
 
-async function requestTrial(page,address,start) {
+async function requestTrial(page,address,start,signal) {
   await page.goto(TRIAL,{waitUntil:"domcontentloaded"});
   checkPage(page);
   const reject=page.getByRole("button",{name:/^Отклонить$/i}).first();
@@ -46,25 +45,7 @@ async function requestTrial(page,address,start) {
   await submit.click({trial:true});
   await start();
   checkPage(page);
-  const before=Date.now();
-  try {
-    await submit.click({timeout:8000});
-  } catch(err) {
-    if (err.name!=="TimeoutError") throw err;
-    // The click may have succeeded even if Playwright did not observe the next screen.
-  }
-  return {
-    async problem() {
-      if (page.isClosed() || await page.locator("[data-trial-sent]:visible").count()) return;
-      const alert=form.locator('[data-error]:visible,[role="alert"]:visible').first();
-      if (await alert.isVisible()) {
-        const text=await alert.innerText({timeout:1000}).catch(()=>"");
-        if (/captcha|капч|проверку|робот|человек/i.test(text)) return "challenge";
-        if (text.trim()) return "rejected";
-      }
-      if (Date.now()-before>12000 && await form.locator("[data-captcha] iframe:visible").count()) return "challenge";
-    }
-  };
+  return submitAndObserve(page,form,submit,address,signal);
 }
 
 async function setPassword(page,link,prepare) {
@@ -151,7 +132,7 @@ async function diagnostic(page) {
 }
 
 // 35 seconds of the three-minute lease remain for control requests and cleanup.
-export async function runAutoVpn(job,control,{probe=false}={}) {
+export async function runAutoVpn(job,control,{probe=false,onForm}={}) {
   const signal=AbortSignal.timeout(145000);
   const {id,mail}=job;
   const claim=async (path,extra={})=>{
@@ -186,8 +167,9 @@ export async function runAutoVpn(job,control,{probe=false}={}) {
     });
     page=await context.newPage();
     page.setDefaultTimeout(15000);
-    const resume=!!(job.resume || mail.vpnRequested);
+    const resume=!!job.resume;
     stage="mailbox";
+    if (!resume && mail.vpnRequested) throw Error("Uncertain prior submission");
     if (resume) {
       if (!mail.ready || !mail.address || !mail.vpnRequested || mail.vpnPasswordStarted) throw Error("Not resumable");
       await claim("/mail/current");
@@ -204,7 +186,15 @@ export async function runAutoVpn(job,control,{probe=false}={}) {
         mail.address=inbox.address;
         mail.vpnRequested=true;
         stage="form submission";
-      });
+      },signal);
+      stage="form response";
+      // Report only after the Worker rechecks ownership and consumes this reporting slot.
+      await claim("/mail/report",{outcome:form.outcome,http:form.http});
+      console.log("Trial form result",form.outcome,form.http || "no HTTP status");
+      await onForm?.(form);
+      if (["rejected","challenge"].includes(form.outcome)) {
+        throw Object.assign(Error("Form needs attention"),{reason:form.outcome});
+      }
     }
     stage="confirmation mail";
     const link=await waitForMail(inbox,signal,form);

@@ -1,5 +1,6 @@
 import {mailReply,subscription,subscriptionMessage,vpnRecovery,SITE} from "./bot.mjs";
 import {runAutoVpn} from "./vpn-runner.mjs";
+import {formMessage} from "./trial-report.mjs";
 import {appendFileSync} from "node:fs";
 import {setTimeout as sleep} from "node:timers/promises";
 import {pathToFileURL} from "node:url";
@@ -9,22 +10,33 @@ export async function processMail(job,control,send,issue=runAutoVpn) {
   const identity={id,lease:mail.lease};
   if (job.autoVpn) {
     let url=null;
-    let failedStage,reason;
+    let failedStage,reason,undelivered;
     try {
-      url=subscription(await issue(job,control));
+      url=subscription(await issue(job,control,{onForm:async report=>{
+        const notice=formMessage(id,report);
+        try { await send(notice); }
+        catch { undelivered=notice.text; }
+      }}));
     } catch (err) {
       failedStage=err?.stage;
-      reason=err?.reason || (failedStage==="confirmation page" ? "confirmation" :
+      reason=err?.reason || (["form submission","form response"].includes(failedStage) ? "unreported" :
+        failedStage==="confirmation page" ? "confirmation" :
         failedStage==="mailbox" || err?.mailFailure ? "mailbox" : "missing");
       console.warn("VPN step failed:",failedStage || "unknown",err?.reason || "",err?.mailFailure || "");
     }
     const claim=await control("/mail/finish",{...identity,success:!!url,url});
+    if (!claim.accepted && !claim.ok) return;
+    if (undelivered) {
+      // Plain text only. Never interpolate a provider's text into HTML.
+      try { await send({method:"sendMessage",chat_id:id,protect_content:true,
+        link_preview_options:{is_disabled:true},text:undelivered}); } catch {}
+    }
     if (url && claim.ok) await send(subscriptionMessage(id,url));
-    else if (claim.accepted && mail.vpnRequested && mail.address) await send(vpnRecovery(id,mail,reason));
-    else if (claim.accepted) await send({
+    else if (mail.vpnRequested && mail.address) await send(vpnRecovery(id,mail,reason));
+    else await send({
       method:"sendMessage",chat_id:id,protect_content:true,
       text:failedStage==="mailbox" ? "Не удалось подготовить почту. Форма VPN не отправлялась. Повтори /getvpn позже." :
-        "Не удалось открыть форму VPN. Повтори /getvpn позже. Данные ящика доступны через /mail."
+        "Не удалось открыть или заполнить первую форму VPN. Запрос не отправлен. Новая заявка — /getvpn."
     });
     return !claim.accepted || claim.ok;
   }

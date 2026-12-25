@@ -62,7 +62,7 @@ export function subscriptionMessage(id, url) {
   });
 }
 
-const how = "«⚡ Получить VPN» покажет сохранённую ссылку. Если её нет, бот создаст временную почту и запросит пробный доступ POWER.VPN. Используй кнопку, только если тебе доступен пробный период.\n\n«Новая почта» создаёт отдельный временный ящик и предлагает пароль для сайта. «Мои ящики» открывает твои адреса.\n\n«Случайный пароль» сразу выдаёт новый пароль. Он не меняет данные ящиков.";
+const how = "«⚡ Получить VPN» начинает новую заявку с новым ящиком. Используй кнопку, только если тебе доступен пробный период. Сохранённая ссылка — /new.\n\n«Продолжить по письму» проверяет выбранный ящик без повторной отправки формы. Адреса доступны в разделе «Мои ящики».\n\n«Новая почта» создаёт отдельный ящик. «Случайный пароль» не меняет данные ящиков.";
 const links = {reply_markup: {inline_keyboard: [
   [{text:"Открыть POWER.VPN", url: TRIAL}, {text:"Личный кабинет", url: ACCOUNT}]
 ]}};
@@ -79,7 +79,7 @@ function showMailbox(state,id,box,note="") {
     {protect_content:true,parse_mode:"HTML",reply_markup:{inline_keyboard:[
       [{text:"Скопировать адрес",copy_text:{text:box.address}}],
       [{text:"Скопировать пароль",copy_text:{text:box.sitePassword}}],
-      ...(box.vpnRequested && !box.vpnPasswordStarted && !state.users[id].url
+      ...(box.vpnRequested && !box.vpnPasswordStarted && !box.vpnIssued
         ? [[{text:"Продолжить по письму",callback_data:"resume:"+box.local}]] : []),
       [{text:CHECK,callback_data:"check:"+box.local}]
     ]}});
@@ -96,14 +96,15 @@ export function vpnRecovery(id,box,reason) {
   } else {
     const notices={
       challenge:"Сайт запросил проверку, которую нужно пройти самостоятельно.",
-      rejected:"Форма вернула ошибку. Проверь сообщение на сайте и условия пробного доступа.",
+      rejected:"Форма вернула ошибку. Проверь ответ выше и условия пробного доступа.",
+      unreported:"Не удалось получить результат первой формы. Неизвестно, принял ли сайт заявку. Проверь письмо в этом ящике.",
       unrecognized:"В ящике есть письма, но безопасную ссылку подтверждения найти не удалось.",
       confirmation:"Не удалось открыть подтверждение. Нажми «Проверить письмо», чтобы открыть его самостоятельно.",
       mailbox:"Не удалось прочитать этот ящик. Он мог истечь. Повтори проверку позже.",
       missing:"В этом ящике пока нет письма с подтверждением."
     };
     text=notices[reason] || notices.missing;
-    if (reason!=="confirmation" && reason!=="mailbox") {
+    if (["challenge","missing"].includes(reason)) {
       text+="\nЕсли заявка не отправлена, скопируй адрес и заверши форму на сайте. Когда письмо придёт, нажми «Продолжить по письму».";
     }
     actions.push([{text:"Скопировать адрес",copy_text:{text:box.address}}],
@@ -144,6 +145,7 @@ function requestStatus(user,now,admin) {
     if (task.runningUntil>now) {
       if (!task.autoVpn) return "Обрабатываю почтовый запрос.";
       if (box.vpnPasswordStarted) return "Получаю ссылку в кабинете VPN.";
+      if (box.vpnRequested && !task.resume && !box.formState) return "Отправляю первую форму VPN. Жду ответ сайта.";
       return box.vpnRequested ? "Проверяю письмо для этой заявки." : "Готовлю почту и форму VPN.";
     }
     const minutes=Math.max(0,Math.floor((now-(task.queuedAt ?? task.expires-86400000))/60000));
@@ -151,9 +153,9 @@ function requestStatus(user,now,admin) {
     const hint=admin && minutes>=2 ? "\nЧтобы обработать очередь сейчас, выбери Run workflow → requests в https://github.com/sashas2mple/vpnfreeforme/actions/workflows/mail.yml" : "";
     return (task.autoVpn ? "Запрос VPN" : "Почтовый запрос")+" ждёт запуска GitHub Actions "+wait+hint;
   }
-  if (box?.problem==="vpn" && !user.url) return box.vpnPasswordStarted
+  if (box?.problem==="vpn") return box.vpnPasswordStarted
     ? "Проверь личный кабинет. Открой данные ящика через /mail."
-    : "Не удалось получить ссылку. Нажми /getvpn, чтобы продолжить.";
+    : "Ссылка не получена. Продолжить по письму можно из карточки в /boxes. Новая заявка — /getvpn.";
   if (box?.problem===true) return "Почта не ответила. Повтори /mail для создания или /check для проверки письма.";
   if (user.url) return "Подписка сохранена. Открыть — /new.";
   return "";
@@ -241,8 +243,8 @@ export function handle(state, update, now = Date.now(), issuer = null) {
     }
   }
   const resumeButton=selected?.[1]==="resume";
-  const getVpn=resumeButton || [GET_VPN,"Получить VPN","/getvpn"].includes(text);
-  const mine=getVpn || [GET,"/new","новая"].includes(text);
+  const getVpn=[GET_VPN,"Получить VPN","/getvpn"].includes(text);
+  const mine=[GET,"/new","новая"].includes(text);
   // State from the first release stored an address only after successful login.
   if (user.box?.address && user.box.ready===undefined) user.box.ready=true;
   if (page || [BOXES,"/boxes"].includes(text)) return listMailboxes(state,id,Number(page?.[1] || 0),now);
@@ -251,23 +253,26 @@ export function handle(state, update, now = Date.now(), issuer = null) {
     return box?.ready ? showMailbox(state,id,box) : reply("Этот адрес больше недоступен.");
   }
   if (action==="check_mail" && user.history?.length) return listMailboxes(state,id,0,now);
-  const autoVpn=getVpn && !user.url;
-  const create=autoVpn || [CREATE,"/newmail"].includes(text);
+  const autoVpn=getVpn || resumeButton;
+  const create=getVpn || [CREATE,"/newmail"].includes(text);
   const check=[CHECK,"/check"].includes(text);
-  if (create || check || [MAIL,"/mail"].includes(text)) {
+  if (create || resumeButton || check || [MAIL,"/mail"].includes(text)) {
     let active=user.box;
     const busy=active?.pending?.expires>now || active?.leaseUntil>now;
-    if (!create && !check && active?.ready) return showMailbox(state,id,active);
+    if (!create && !resumeButton && !check && active?.ready) return showMailbox(state,id,active);
     if (busy) {
       if (now-user.mailTime<3000) return;
       user.mailTime=now;
       return reply(active.pending?.autoVpn ? "Запрос VPN уже в очереди. Дождись ответа в этом чате." :
         "Почтовый запрос уже в очереди. Дождись ответа, затем можно создать ещё один ящик.");
     }
-    const previous=autoVpn && [active,...(user.history || [])].find(box=>box?.vpnRequested);
-    if (resumeButton && (!previous || previous.local!==selected[2])) return reply("Эта заявка больше недоступна.");
-    if (previous?.vpnPasswordStarted) return vpnRecovery(id,previous,"account");
-    const target=previous?.local || (check && selected?.[2]);
+    // A fresh request never selects a previous mailbox, even after an interrupted trial.
+    const target=(resumeButton || check) && selected?.[2];
+    if (resumeButton) {
+      const previous=[active,...(user.history || [])].find(box=>box?.local===target);
+      if (!previous?.vpnRequested || !previous.ready || previous.vpnIssued) return reply("Эта заявка больше недоступна.");
+      if (previous.vpnPasswordStarted) return vpnRecovery(id,previous,"account");
+    }
     if (target && target!==active?.local) {
       const index=user.history?.findIndex(b=>b.local===target) ?? -1;
       if (index<0) return reply("Этот адрес больше недоступен.");
@@ -277,16 +282,14 @@ export function handle(state, update, now = Date.now(), issuer = null) {
       active=user.box=requested;
     }
     if (check && !user.box?.ready) return reply("Сначала создай ящик или открой один из «Моих ящиков».");
-    const retryVpn=autoVpn && (previous || active?.forVpn);
-    if ((create && !retryVpn) || !user.box) {
+    if (create || !user.box) {
       if (active?.ready) (user.history ??= []).unshift(active);
       user.box={local:randomToken().slice(0,18),password:password(),sitePassword:password()};
-      if (autoVpn) user.box.forVpn=true;
     }
     user.mailTime=now;
     user.box.leaseUntil=now+20000;
     user.box.lease=randomToken();
-    return {mail:structuredClone(user.box),check,autoVpn,id};
+    return {mail:structuredClone(user.box),check,autoVpn,resume:resumeButton,id};
   }
   if (text === "/forget") {
     delete user.box;
@@ -306,7 +309,14 @@ export function handle(state, update, now = Date.now(), issuer = null) {
   }
   if (["/start","/help","/status","/test"].includes(text) || invite) {
     const status=requestStatus(user,now,admin);
-    if (text==="/status") return reply(status || "Активных запросов нет.");
+    if (text==="/status") {
+      const form=user.box?.formState;
+      const labels={sent:"письмо отправлено по сообщению сайта",challenge:"нужна ручная проверка",
+        rejected:"ошибка формы",no_request:"запрос не обнаружен",no_response:"нет ответа",
+        unknown:"отправка письма не подтверждена",network:"соединение прервано"};
+      const http=user.box?.formHTTP ? " · HTTP "+user.box.formHTTP : "";
+      return reply((status || "Активных запросов нет.")+(form ? "\nПервая форма"+http+" — "+labels[form]+"." : ""));
+    }
     return reply((status ? status+"\n\n" : "")+how+(admin ? "\n\n/invite — пригласить участника\n/users — управление доступом" : ""));
   }
   const url = subscription(text);
