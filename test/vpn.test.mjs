@@ -69,7 +69,7 @@ test("only a current VPN lease can write a valid subscription",t=>{
   assert.ok(control("/mail/start",fresh,later).ok);
   assert.equal(control("/mail/finish",{...fresh,success:true,url:"https://power-app.io/confirm"},later).ok,false);
   assert.equal(user.url,undefined);
-  assert.ok(input("/getvpn").text.includes(next.mail.address));
+  assert.equal(input("/getvpn").mail.address,next.mail.address);
   assert.equal(pull(later),null);
 });
 
@@ -102,7 +102,64 @@ test("no second submission after a crash, even when the lease expires",t=>{
   const id=reserve(pull(),control);
   assert.ok(control("/mail/start",id).ok);
   assert.equal(pull(now+180000),null);
-  assert.ok(input("/getvpn").text.includes(user.box.address));
+  assert.equal(input("/getvpn").mail.address,user.box.address);
+});
+
+test("a legacy submitted trial resumes by mail only, with a fresh password and one result",async t=>{
+  const {state,user,pull,control,input,delivery,send,now}=fixture(t);
+  const initial=reserve(pull(),control);
+  assert.ok(control("/mail/start",initial).ok);
+  assert.ok(control("/mail/finish",{...initial,success:false}).accepted);
+  const {address,sitePassword}=user.box;
+  const request=input("/getvpn");
+  assert.equal(request.mail.address,address);
+  assert.equal(request.mail.vpnRequested,true);
+  assert.match(enqueue(state,request,now).text,/Форму повторно не отправляю/);
+  assert.equal(input("/getvpn"),undefined);
+  assert.ok(control("/mail/pull",{}).vpnPending);
+  const resumed=pull();
+  assert.ok(resumed.resume);
+  const id={id:"2",lease:resumed.mail.lease};
+  assert.equal(control("/mail/start",id).ok,false);
+  assert.equal(control("/mail/current",id).ok,true);
+  assert.equal(control("/mail/password",initial).ok,false);
+  const secret=control("/mail/password",id);
+  assert.ok(secret.ok);
+  assert.notEqual(secret.sitePassword,sitePassword);
+  assert.equal(user.box.sitePassword,secret.sitePassword);
+  assert.equal(control("/mail/password",id).ok,false);
+  await processMail(resumed,control,send,async()=>nord);
+  assert.equal(user.url,nord);
+  assert.equal(delivery.length,1);
+  assert.ok(!JSON.stringify(delivery).includes(secret.sitePassword));
+});
+
+test("a recovery button is scoped to the original mailbox, even after changing boxes",async t=>{
+  const {state,user,pull,control,delivery,send,input,now}=fixture(t);
+  const first=pull();
+  const initial=reserve(first,control);
+  assert.ok(control("/mail/start",initial).ok);
+  first.mail.address=user.box.address;
+  first.mail.vpnRequested=true;
+  await processMail(first,control,send,async()=>{throw Object.assign(Error(),{stage:"confirmation mail",reason:"missing"})});
+  const response=delivery[0];
+  assert.ok(response.protect_content);
+  assert.ok(!JSON.stringify(response).includes(user.box.sitePassword));
+  const resume=response.reply_markup.inline_keyboard.flat().find(b=>b.callback_data?.startsWith("resume:"));
+  const click=(id,update_id)=>handle(state,{update_id,callback_query:{from:{id},message:{chat:{id,type:"private"}},data:resume.callback_data}},now);
+  assert.equal(click(1,41).mail,undefined);
+  const original=user.box;
+  user.history=[original];
+  user.box={local:"123456789012345678",address:"other@mail.test",ready:true};
+  const request=click(2,42);
+  assert.equal(request.mail.address,original.address);
+  assert.equal(user.history[0].address,"other@mail.test");
+  enqueue(state,request,now);
+  const job=pull();
+  assert.ok(job.resume);
+  input("/forget");
+  assert.equal(click(2,43).mail,undefined);
+  assert.equal(control("/mail/password",{id:"2",lease:job.mail.lease}).ok,false);
 });
 
 test("failure notice is private, consumed once and never contains exception details",async t=>{

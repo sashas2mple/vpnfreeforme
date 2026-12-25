@@ -1,14 +1,23 @@
 import {setTimeout as sleep} from "node:timers/promises";
 import {findConfirmation,openMailbox,providerPage,subscription,TRIAL} from "./bot.mjs";
 
-async function waitForMail(inbox,signal) {
-  const deadline=AbortSignal.any([signal,AbortSignal.timeout(90000)]);
+// A rendered success heading is optional. The trusted confirmation email is authoritative.
+async function waitForMail(inbox,signal,form) {
+  const timeout=AbortSignal.timeout(form ? 90000 : 20000);
+  const deadline=AbortSignal.any([signal,timeout]);
   const seen=new Set();
-  for (;;) {
-    deadline.throwIfAborted();
-    const link=await findConfirmation(inbox,deadline,seen);
-    if (link) return link;
-    await sleep(4000,null,{signal:deadline});
+  try {
+    for (;;) {
+      deadline.throwIfAborted();
+      const link=await findConfirmation(inbox,deadline,seen);
+      if (link) return link;
+      const problem=await form?.problem();
+      if (problem) throw Object.assign(Error("Form needs attention"),{reason:problem});
+      await sleep(4000,null,{signal:deadline});
+    }
+  } catch(err) {
+    if (!timeout.aborted) throw err;
+    throw Object.assign(Error("No confirmation"),{reason:seen.size ? "unrecognized" : "missing"});
   }
 }
 
@@ -23,28 +32,49 @@ async function requestTrial(page,address,start) {
   // A cookie banner can appear after DOMContentLoaded and obscure the signup form.
   await page.addLocatorHandler(reject,()=>reject.click(),{times:1});
   const offer=/Получить тест бесплатно/i;
-  const open=page.getByRole("button",{name:offer}).or(page.getByRole("link",{name:offer}));
-  const email=page.locator('input[type="email"]:visible, input[placeholder="name@mail.ru"]:visible').first();
+  const open=page.locator("[data-open-trial]:visible").or(page.getByRole("button",{name:offer})).or(page.getByRole("link",{name:offer}));
+  const trial=page.locator('form[data-guest-form="trial"]');
+  const email=await trial.count() ? trial.locator('input[name="email"]')
+    : page.locator('input[type="email"]:visible, input[placeholder="name@mail.ru"]:visible').first();
   if (!await email.isVisible()) await open.first().click();
   await email.waitFor();
   checkPage(page);
   await email.fill(address);
   const form=email.locator("xpath=ancestor::form[1]");
-  const submit=await form.count() ? form.getByRole("button",{name:offer}) : page.getByRole("button",{name:offer}).last();
+  const submit=await form.count() ? form.locator('button[type="submit"]').or(form.getByRole("button",{name:offer}))
+    : page.getByRole("button",{name:offer}).last();
   await submit.click({trial:true});
   await start();
   checkPage(page);
-  await submit.click();
-  await page.getByText(/Проверьте почту/i).first().waitFor();
+  const before=Date.now();
+  try {
+    await submit.click({timeout:8000});
+  } catch(err) {
+    if (err.name!=="TimeoutError") throw err;
+    // The click may have succeeded even if Playwright did not observe the next screen.
+  }
+  return {
+    async problem() {
+      if (page.isClosed() || await page.locator("[data-trial-sent]:visible").count()) return;
+      const alert=form.locator('[data-error]:visible,[role="alert"]:visible').first();
+      if (await alert.isVisible()) {
+        const text=await alert.innerText({timeout:1000}).catch(()=>"");
+        if (/captcha|капч|проверку|робот|человек/i.test(text)) return "challenge";
+        if (text.trim()) return "rejected";
+      }
+      if (Date.now()-before>12000 && await form.locator("[data-captcha] iframe:visible").count()) return "challenge";
+    }
+  };
 }
 
-async function setPassword(page,link,password,current) {
+async function setPassword(page,link,prepare) {
   await page.goto(link,{waitUntil:"domcontentloaded"});
   const fields=page.locator('input[type="password"]:visible');
   await fields.nth(1).waitFor();
-  await current();
   checkPage(page);
   if (await fields.count()!==2) throw Error("Unexpected password form");
+  const password=await prepare();
+  checkPage(page);
   await fields.nth(0).fill(password);
   await fields.nth(1).fill(password);
   checkPage(page);
@@ -130,6 +160,7 @@ export async function runAutoVpn(job,control,{probe=false}={}) {
     if (!result.ok) throw Error("Request no longer active");
     if (path==="/mail/reserve" && (result.provider ?? "mail.tm")!==extra.provider) throw Error("Mailbox provider not saved");
     signal.throwIfAborted();
+    return result;
   };
   let browser,page;
   const stop=()=>browser?.close().catch(()=>{});
@@ -141,23 +172,51 @@ export async function runAutoVpn(job,control,{probe=false}={}) {
     const context=await browser.newContext({locale:"ru-RU",viewport:{width:390,height:844},serviceWorkers:"block"});
     await context.route("**/*",route=>{
       const req=route.request();
-      if (req.isNavigationRequest() && !providerPage(new URL(req.url()))) return route.abort();
+      if (req.isNavigationRequest()) {
+        const url=new URL(req.url());
+        // Third-party verification frames may render normally. The automation only
+        // enters data on permitted top-level pages and leaves challenges to the user.
+        if (!providerPage(url)) {
+          let embedded=false;
+          try { embedded=!!req.frame().parentFrame(); } catch {}
+          if (!embedded || url.protocol!=="https:") return route.abort();
+        }
+      }
       return route.continue();
     });
     page=await context.newPage();
     page.setDefaultTimeout(15000);
+    const resume=!!(job.resume || mail.vpnRequested);
     stage="mailbox";
+    if (resume) {
+      if (!mail.ready || !mail.address || !mail.vpnRequested || mail.vpnPasswordStarted) throw Error("Not resumable");
+      await claim("/mail/current");
+    }
     const inbox=await openMailbox(mail,async (address,provider)=>{
       await claim("/mail/reserve",{address,provider});
       return address;
     },signal);
-    stage="trial form";
-    await requestTrial(page,inbox.address,()=>claim("/mail/start"));
+    let form;
+    if (!resume) {
+      stage="trial form";
+      form=await requestTrial(page,inbox.address,async()=>{
+        await claim("/mail/start");
+        mail.address=inbox.address;
+        mail.vpnRequested=true;
+        stage="form submission";
+      });
+    }
     stage="confirmation mail";
-    const link=await waitForMail(inbox,signal);
+    const link=await waitForMail(inbox,signal,form);
     stage="confirmation page";
     await claim("/mail/current");
-    await setPassword(page,link,mail.sitePassword,()=>claim("/mail/current"));
+    await setPassword(page,link,async()=>{
+      const {sitePassword}=await claim("/mail/password");
+      if (!sitePassword) throw Error("Missing password");
+      mail.vpnPasswordStarted=true;
+      stage="password";
+      return sitePassword;
+    });
     stage="account";
     await subscriptionPage(page);
     stage="subscription";
@@ -165,7 +224,8 @@ export async function runAutoVpn(job,control,{probe=false}={}) {
   } catch (err) {
     if (probe && page && !page.isClosed()) await diagnostic(page).catch(()=>{});
     // Playwright exceptions can include credentials, mail addresses and URLs.
-    throw Object.assign(Error("VPN request failed"),{stage,mailFailure:err?.mailFailure});
+    const reason=["missing","unrecognized","rejected","challenge"].includes(err?.reason) ? err.reason : undefined;
+    throw Object.assign(Error("VPN request failed"),{stage,reason,mailFailure:err?.mailFailure});
   } finally {
     signal.removeEventListener("abort",stop);
     await stop();

@@ -1,4 +1,4 @@
-import {mailReply,subscription,subscriptionMessage,SITE} from "./bot.mjs";
+import {mailReply,subscription,subscriptionMessage,vpnRecovery,SITE} from "./bot.mjs";
 import {runAutoVpn} from "./vpn-runner.mjs";
 import {appendFileSync} from "node:fs";
 import {setTimeout as sleep} from "node:timers/promises";
@@ -9,19 +9,22 @@ export async function processMail(job,control,send,issue=runAutoVpn) {
   const identity={id,lease:mail.lease};
   if (job.autoVpn) {
     let url=null;
-    let failedStage;
+    let failedStage,reason;
     try {
       url=subscription(await issue(job,control));
     } catch (err) {
       failedStage=err?.stage;
-      console.warn("VPN step failed:",failedStage || "unknown",err?.mailFailure || "");
+      reason=err?.reason || (failedStage==="confirmation page" ? "confirmation" :
+        failedStage==="mailbox" || err?.mailFailure ? "mailbox" : "missing");
+      console.warn("VPN step failed:",failedStage || "unknown",err?.reason || "",err?.mailFailure || "");
     }
     const claim=await control("/mail/finish",{...identity,success:!!url,url});
     if (url && claim.ok) await send(subscriptionMessage(id,url));
+    else if (claim.accepted && mail.vpnRequested && mail.address) await send(vpnRecovery(id,mail,reason));
     else if (claim.accepted) await send({
       method:"sendMessage",chat_id:id,protect_content:true,
       text:failedStage==="mailbox" ? "Не удалось подготовить почту. Форма VPN не отправлялась. Повтори /getvpn позже." :
-        "Не удалось получить ссылку автоматически. Нажми /getvpn, чтобы продолжить. Если заявка уже отправлена, бот покажет её почту для ручного подтверждения."
+        "Не удалось открыть форму VPN. Повтори /getvpn позже. Данные ящика доступны через /mail."
     });
     return !claim.accepted || claim.ok;
   }
@@ -62,25 +65,30 @@ async function run(){
   const autoVpn=!process.argv.includes("--mail-only");
   // Only an explicit manual listen run waits, never scheduled or dispatched runs.
   const waitForVpn=!autoVpn && process.env.WAIT_FOR_VPN==="true";
-  const deadline=Date.now()+(waitForVpn ? 600000 : autoVpn ? 120000 : 60000);
+  // Share the original manual listen window across the mail and browser steps.
+  const followUntil=autoVpn ? Number(process.env.LISTEN_UNTIL || 0) : 0;
+  const deadline=Math.max(Date.now()+(waitForVpn ? 600000 : autoVpn ? 120000 : 60000),followUntil);
   let needsBrowser=false;
   let handled=0;
+  const failed=new Set();
   if (waitForVpn) console.log("Waiting up to 10 minutes for queued VPN work");
   while(handled<20 && Date.now()<deadline){
     const {job,vpnPending}=await control("/mail/pull",{autoVpn});
     if (vpnPending) needsBrowser=true;
     if(job) {
       const delivered=await processMail(job,control,send);
-      if (delivered===false) process.exitCode=1;
+      if (delivered===false) failed.add(job.id);
+      if (delivered===true) failed.delete(job.id);
       handled++;
-    } else if(waitForVpn && !needsBrowser) {
+    } else if((waitForVpn && !needsBrowser) || (failed.size && Date.now()<followUntil)) {
       await sleep(10000);
     } else break;
     if (waitForVpn && needsBrowser) break;
   }
   if (!autoVpn && needsBrowser && process.env.GITHUB_OUTPUT) {
-    appendFileSync(process.env.GITHUB_OUTPUT,"vpn=true\n");
+    appendFileSync(process.env.GITHUB_OUTPUT,"vpn=true\n"+(waitForVpn ? "until="+deadline+"\n" : ""));
   }
+  if (failed.size) process.exitCode=1;
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href){
   run().catch(()=>{console.error("Mail runner could not complete a request");process.exitCode=1});

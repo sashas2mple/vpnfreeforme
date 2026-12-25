@@ -73,5 +73,6 @@ jobs:
         if: steps.mailbox.outputs.vpn == 'true'
         run: node mail-runner.mjs
         env:
+          LISTEN_UNTIL: ${{ steps.mailbox.outputs.until }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           VPN_CONTROL: ${{ secrets.VPN_CONTROL }}

@@ -7,7 +7,7 @@ const job={id:"probe",autoVpn:true,mail:{
   local:randomBytes(9).toString("hex"),password:password(),sitePassword:password(),lease:randomUUID()
 }};
 try {
-  await runAutoVpn(job,async(path,body)=>({ok:true,provider:body.provider}),{probe:true});
+  await runAutoVpn(job,async(path,body)=>({ok:true,provider:body.provider,sitePassword:job.mail.sitePassword}),{probe:true});
   console.log("VPN subscription received and validated");
 } catch (err) {
   console.error("VPN probe failed at",err.stage || "startup");
