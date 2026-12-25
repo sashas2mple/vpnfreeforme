@@ -1,12 +1,12 @@
 import {setTimeout as sleep} from "node:timers/promises";
 import {findConfirmation,openMailbox,providerPage,subscription,TRIAL} from "./bot.mjs";
 
-async function waitForMail(token,signal) {
+async function waitForMail(inbox,signal) {
   const deadline=AbortSignal.any([signal,AbortSignal.timeout(90000)]);
   const seen=new Set();
   for (;;) {
     deadline.throwIfAborted();
-    const link=await findConfirmation(token,deadline,seen);
+    const link=await findConfirmation(inbox,deadline,seen);
     if (link) return link;
     await sleep(4000,null,{signal:deadline});
   }
@@ -128,6 +128,7 @@ export async function runAutoVpn(job,control,{probe=false}={}) {
     signal.throwIfAborted();
     const result=await control(path,{id,lease:mail.lease,...extra});
     if (!result.ok) throw Error("Request no longer active");
+    if (path==="/mail/reserve" && (result.provider ?? "mail.tm")!==extra.provider) throw Error("Mailbox provider not saved");
     signal.throwIfAborted();
   };
   let browser,page;
@@ -146,14 +147,14 @@ export async function runAutoVpn(job,control,{probe=false}={}) {
     page=await context.newPage();
     page.setDefaultTimeout(15000);
     stage="mailbox";
-    const {address,token}=await openMailbox(mail,async address=>{
-      await claim("/mail/reserve",{address});
+    const inbox=await openMailbox(mail,async (address,provider)=>{
+      await claim("/mail/reserve",{address,provider});
       return address;
     },signal);
     stage="trial form";
-    await requestTrial(page,address,()=>claim("/mail/start"));
+    await requestTrial(page,inbox.address,()=>claim("/mail/start"));
     stage="confirmation mail";
-    const link=await waitForMail(token,signal);
+    const link=await waitForMail(inbox,signal);
     stage="confirmation page";
     await claim("/mail/current");
     await setPassword(page,link,mail.sitePassword,()=>claim("/mail/current"));
@@ -161,10 +162,10 @@ export async function runAutoVpn(job,control,{probe=false}={}) {
     await subscriptionPage(page);
     stage="subscription";
     return await extractSubscription(page,signal);
-  } catch {
+  } catch (err) {
     if (probe && page && !page.isClosed()) await diagnostic(page).catch(()=>{});
     // Playwright exceptions can include credentials, mail addresses and URLs.
-    throw Object.assign(Error("VPN request failed"),{stage});
+    throw Object.assign(Error("VPN request failed"),{stage,mailFailure:err?.mailFailure});
   } finally {
     signal.removeEventListener("abort",stop);
     await stop();

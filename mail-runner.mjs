@@ -9,18 +9,21 @@ export async function processMail(job,control,send,issue=runAutoVpn) {
   const identity={id,lease:mail.lease};
   if (job.autoVpn) {
     let url=null;
+    let failedStage;
     try {
       url=subscription(await issue(job,control));
     } catch (err) {
-      console.warn(err?.stage ? "VPN step failed: "+err.stage : "VPN request could not be completed");
+      failedStage=err?.stage;
+      console.warn("VPN step failed:",failedStage || "unknown",err?.mailFailure || "");
     }
     const claim=await control("/mail/finish",{...identity,success:!!url,url});
     if (url && claim.ok) await send(subscriptionMessage(id,url));
     else if (claim.accepted) await send({
       method:"sendMessage",chat_id:id,protect_content:true,
-      text:"Не удалось получить ссылку автоматически. Нажми /getvpn, чтобы продолжить. Если заявка уже отправлена, бот покажет её почту для ручного подтверждения."
+      text:failedStage==="mailbox" ? "Не удалось подготовить почту. Форма VPN не отправлялась. Повтори /getvpn позже." :
+        "Не удалось получить ссылку автоматически. Нажми /getvpn, чтобы продолжить. Если заявка уже отправлена, бот покажет её почту для ручного подтверждения."
     });
-    return;
+    return !claim.accepted || claim.ok;
   }
   const mirror={users:{[id]:{box:structuredClone(mail)}}};
   let complete=false;
@@ -28,8 +31,8 @@ export async function processMail(job,control,send,issue=runAutoVpn) {
     const {value}=apply(mirror);
     const box=mirror.users[id].box;
     if (box.lease && typeof value==="string") {
-      const saved=await control("/mail/reserve",{...identity,address:value});
-      if (!saved.ok) return;
+      const saved=await control("/mail/reserve",{...identity,address:value,provider:box.provider});
+      if (!saved.ok || (saved.provider ?? "mail.tm")!==box.provider) return;
     }
     if (!box.lease) complete=true;
     return value;
@@ -67,7 +70,8 @@ async function run(){
     const {job,vpnPending}=await control("/mail/pull",{autoVpn});
     if (vpnPending) needsBrowser=true;
     if(job) {
-      await processMail(job,control,send);
+      const delivered=await processMail(job,control,send);
+      if (delivered===false) process.exitCode=1;
       handled++;
     } else if(waitForVpn && !needsBrowser) {
       await sleep(10000);

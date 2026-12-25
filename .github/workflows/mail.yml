@@ -42,7 +42,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-      - name: Check Mail.tm without connecting to Telegram
+      - name: Check mailbox provider without connecting to Telegram
         if: inputs.mode == 'probe'
         run: node qa/mail-smoke.mjs
       - name: Deliver mailbox requests and check for queued VPN work

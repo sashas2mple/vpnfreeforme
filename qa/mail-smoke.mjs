@@ -1,4 +1,4 @@
-import {init,handle,mailReply} from '../bot.mjs';
+import {init,handle,mailReply,mailOrigin} from '../bot.mjs';
 const state=init(["1"],"test");
 const go=async(text,n)=>{
   const data=handle(state,{update_id:n,message:{from:{id:1},chat:{id:1,type:"private"},text}},10000*n);
@@ -23,7 +23,7 @@ try {
 }finally{
  globalThis.fetch=realFetch;
  if(created && token && /^[a-z0-9-]+$/i.test(created)){
-   const removed=await realFetch("https://api.mail.tm/accounts/"+created,{
+   const removed=await realFetch(mailOrigin(state.users[1].box.provider)+"/accounts/"+created,{
      method:"DELETE",redirect:"error",signal:AbortSignal.timeout(6000),headers:{Authorization:"Bearer "+token}
    }).then(res=>res.ok,()=>false);
    console.log("Discarded test mailbox:",removed);

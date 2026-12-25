@@ -71,10 +71,11 @@ export function announcement(state, id) {
 }
 
 function showMailbox(state,id,box,note="") {
+  const service=box.provider==="duckmail.sbs" ? "DuckMail. Ящик временный и может исчезнуть через сутки." : "https://mail.tm/";
   return message(state,id,
     note+"Твоя временная почта\n<code>"+box.address+"</code>\n\n"+
     "Случайный пароль для сайта\n<code>"+box.sitePassword+"</code>\n\n"+
-    "Для важных аккаунтов используй постоянную почту. Сервис временной почты — https://mail.tm/",
+    "Для важных аккаунтов используй постоянную почту. Сервис временной почты — "+service,
     {protect_content:true,parse_mode:"HTML",reply_markup:{inline_keyboard:[
       [{text:"Скопировать адрес",copy_text:{text:box.address}}],
       [{text:"Скопировать пароль",copy_text:{text:box.sitePassword}}],
@@ -100,6 +101,25 @@ function listMailboxes(state,id,page,now) {
   return message(state,id,"Мои ящики · "+boxes.length+"\nВыбери адрес, чтобы открыть его.",{
     protect_content:true,reply_markup:{inline_keyboard:rows}
   });
+}
+
+function requestStatus(user,now,admin) {
+  const box=user.box;
+  const task=box?.pending;
+  if (task?.expires>now) {
+    if (task.runningUntil>now) {
+      if (!task.autoVpn) return "Обрабатываю почтовый запрос.";
+      return box.vpnRequested ? "Завершаю подключение через кабинет VPN." : "Готовлю почту и форму VPN.";
+    }
+    const minutes=Math.max(0,Math.floor((now-(task.queuedAt ?? task.expires-86400000))/60000));
+    const wait=minutes ? minutes+" мин." : "меньше минуты.";
+    const hint=admin && minutes>=2 ? "\nЧтобы обработать очередь сейчас, выбери Run workflow → requests в https://github.com/sashas2mple/vpnfreeforme/actions/workflows/mail.yml" : "";
+    return (task.autoVpn ? "Запрос VPN" : "Почтовый запрос")+" ждёт запуска GitHub Actions "+wait+hint;
+  }
+  if (box?.problem==="vpn" && !user.url) return "Не удалось получить ссылку. Нажми /getvpn, чтобы продолжить.";
+  if (box?.problem===true) return "Почта не ответила. Повтори /mail для создания или /check для проверки письма.";
+  if (user.url) return "Подписка сохранена. Открыть — /new.";
+  return "";
 }
 
 // A single private update produces at most one response. Only the sender can read or change a link.
@@ -183,8 +203,8 @@ export function handle(state, update, now = Date.now(), issuer = null) {
       return issuer.request(state, id, now);
     }
   }
-  const getVpn=[GET_VPN,"/getvpn"].includes(text);
-  const mine=getVpn || [GET,"Получить VPN","/new","новая"].includes(text);
+  const getVpn=[GET_VPN,"Получить VPN","/getvpn"].includes(text);
+  const mine=getVpn || [GET,"/new","новая"].includes(text);
   // State from the first release stored an address only after successful login.
   if (user.box?.address && user.box.ready===undefined) user.box.ready=true;
   if (page || [BOXES,"/boxes"].includes(text)) return listMailboxes(state,id,Number(page?.[1] || 0),now);
@@ -249,10 +269,9 @@ export function handle(state, update, now = Date.now(), issuer = null) {
     });
   }
   if (["/start","/help","/status","/test"].includes(text) || invite) {
-    const status=user.box?.pending?.expires>now ? (user.box.pending.autoVpn ? "Запрос VPN ещё в очереди.\n\n" : "Почтовый запрос ещё в очереди.\n\n") :
-      user.box?.problem==="vpn" && !user.url ? "Не удалось получить ссылку. Нажми /getvpn, чтобы продолжить.\n\n" :
-      user.box?.problem===true ? "Почта не ответила. Повтори /mail для создания или /check для проверки письма.\n\n" : "";
-    return reply(status+how+(admin ? "\n\n/invite — пригласить участника\n/users — управление доступом" : ""));
+    const status=requestStatus(user,now,admin);
+    if (text==="/status") return reply(status || "Активных запросов нет.");
+    return reply((status ? status+"\n\n" : "")+how+(admin ? "\n\n/invite — пригласить участника\n/users — управление доступом" : ""));
   }
   const url = subscription(text);
   if (url) {
@@ -302,42 +321,78 @@ export function confirmation(msg) {
   if (candidates.size === 1) return [...candidates][0];
 }
 
-const mailAPI = async (path, body, token, signal) => {
+// Saved mailboxes from before provider selection always belong to Mail.tm.
+export const mailProviders = Object.freeze(["mail.tm","duckmail.sbs"]);
+export function mailOrigin(provider="mail.tm") {
+  if (!mailProviders.includes(provider)) throw Error("Unknown mailbox provider");
+  return "https://api."+provider;
+}
+
+const mailAPI = async (provider,path,body,token,signal) => {
+  const origin=mailOrigin(provider);
   const timeout=AbortSignal.timeout(6000);
-  const res=await fetch("https://api.mail.tm/"+path, {
-    method:body?"POST":"GET",
-    headers:{"User-Agent":"vpnfreeforme/1.0 (+https://github.com/sashas2mple/vpnfreeforme)",Accept:["domains","messages"].includes(path) ? "application/ld+json" : "application/json",...(body && {"Content-Type":"application/json"}),...(token && {Authorization:"Bearer "+token})},
-    ...(body && {body:JSON.stringify(body)}),redirect:"manual",
-    signal:signal ? AbortSignal.any([signal,timeout]) : timeout
-  });
-  if(path==="accounts" && res.status===422) return; // Only successful login proves ownership.
-  if(!res.ok) {
-    throw Object.assign(Error("Mail unavailable"),{status:res.status});
+  const collection=provider==="mail.tm" && ["domains","messages"].includes(path);
+  let res;
+  try {
+    res=await fetch(origin+"/"+path, {
+      method:body?"POST":"GET",
+      headers:{"User-Agent":"vpnfreeforme/1.0 (+https://github.com/sashas2mple/vpnfreeforme)",
+        Accept:collection ? "application/ld+json" : "application/json",
+        ...(body && {"Content-Type":"application/json"}),...(token && {Authorization:"Bearer "+token})},
+      ...(body && {body:JSON.stringify(body)}),redirect:"manual",
+      signal:signal ? AbortSignal.any([signal,timeout]) : timeout
+    });
+    if(path==="accounts" && res.status===422) return; // Only successful login proves ownership.
+    if(!res.ok) throw Error("Mail unavailable");
+    return await res.json();
+  } catch (err) {
+    const status=res?.status;
+    const reason=timeout.aborted ? "timeout" : res?.ok ? "invalid response" : status ? "HTTP "+status : "network";
+    // Never include a message ID, credentials, response body, or raw fetch error.
+    throw Object.assign(Error("Mail unavailable"),{status,mailFailure:provider+" "+path.split("/")[0]+" "+reason});
   }
-  return res.json();
 };
 function mailItems(data) {
   const items=data?.["hydra:member"] ?? data?.member ?? data;
   if (!Array.isArray(items)) throw Error("Unexpected mail response");
   return items;
 }
-export async function mailDomain(signal) {
-  const domains=mailItems(await mailAPI("domains",null,null,signal));
-  const domain=domains.find(x=>x.isActive && !x.isPrivate)?.domain;
-  if (!domain || !/^[a-z0-9.-]+$/i.test(domain)) throw Error("No mail domain");
-  return domain;
+export async function availableDomains(provider,signal) {
+  const domains=mailItems(await mailAPI(provider,"domains",null,null,signal));
+  return domains.filter(d=>d && !d.isPrivate && typeof d.domain==="string" &&
+    /^(?:[a-z0-9-]+\.)+[a-z0-9-]+$/i.test(d.domain) &&
+    (provider==="mail.tm" ? d.isActive===true : d.isVerified===true && d.ownerId==null && d.isActive!==false)
+  ).map(d=>d.domain);
+}
+
+async function chooseMailbox(signal) {
+  // Only public metadata is queried before selecting a provider. Never switch after reservation.
+  for (const provider of mailProviders) {
+    signal?.throwIfAborted();
+    try {
+      const [domain]=await availableDomains(provider,signal);
+      if (domain) return {provider,domain};
+      console.warn(provider+" domains: no public domains");
+    } catch(err) {
+      signal?.throwIfAborted();
+      console.warn(err.mailFailure || provider+" domains: invalid response");
+    }
+  }
+  throw Object.assign(Error("Mail unavailable"),{mailFailure:"no available domains"});
 }
 
 // Both flows persist the address before POST /accounts and retry only that address.
 export async function openMailbox(mail,reserve,signal) {
   let address=mail.address;
+  let provider=mail.provider ?? "mail.tm";
   if (!address) {
-    const domain=await mailDomain(signal);
-    address=await reserve(mail.local+"@"+domain);
+    const choice=await chooseMailbox(signal);
+    provider=choice.provider;
+    address=await reserve(mail.local+"@"+choice.domain,provider);
     if (!address) return;
   }
   const credentials={address,password:mail.password};
-  const login=async()=> (await mailAPI("token",credentials,null,signal)).token;
+  const login=async()=> (await mailAPI(provider,"token",credentials,null,signal)).token;
   let token;
   if (mail.address) {
     try { token=await login() }
@@ -346,18 +401,18 @@ export async function openMailbox(mail,reserve,signal) {
     }
   }
   if (!token && !mail.ready) {
-    await mailAPI("accounts",credentials,null,signal);
+    await mailAPI(provider,"accounts",credentials,null,signal);
     token=await login();
   }
   if (typeof token!=="string" || !token) throw Error("Login failed");
-  return {token,address};
+  return {token,address,provider};
 }
 
-export async function findConfirmation(token,signal,seen=new Set()) {
-  const inbox=mailItems(await mailAPI("messages",null,token,signal));
+export async function findConfirmation({provider,token},signal,seen=new Set()) {
+  const inbox=mailItems(await mailAPI(provider,"messages",null,token,signal));
   for(const item of inbox.slice(0,5)){
-    if (typeof item?.id!=="string" || !/^[a-z0-9-]+$/i.test(item.id) || seen.has(item.id)) continue;
-    const link=confirmation(await mailAPI("messages/"+item.id,null,token,signal));
+    if (typeof item?.id!=="string" || !/^[a-z0-9_-]{1,150}$/i.test(item.id) || seen.has(item.id)) continue;
+    const link=confirmation(await mailAPI(provider,"messages/"+item.id,null,token,signal));
     if(link) return link;
     seen.add(item.id);
   }
@@ -372,9 +427,11 @@ export async function mailReply({mail,check,id},store) {
     return {value:render(state,box)};
   });
   try {
-    const opened=await openMailbox(mail,address=>commit((state,box)=>{
+    const opened=await openMailbox(mail,(address,provider)=>commit((state,box)=>{
+      if (box.address && (box.address!==address || (box.provider ?? "mail.tm")!==provider)) return;
       box.ready=false;
-      box.address ??= address;
+      box.address=address;
+      box.provider=provider;
       return box.address;
     },false));
     if (!opened) return;
@@ -383,7 +440,7 @@ export async function mailReply({mail,check,id},store) {
       box.lastShown=state.users[id].mailTime;
       return showMailbox(state,id,box);
     });
-    const link=await findConfirmation(opened.token);
+    const link=await findConfirmation(opened);
     return commit((state,box)=>{
       box.ready=true;
       if(link) return message(state,id,
@@ -391,7 +448,8 @@ export async function mailReply({mail,check,id},store) {
         {protect_content:true,reply_markup:{inline_keyboard:[[{text:"Подтвердить и получить тест",url:link}]]}});
       return message(state,id,"Письма с подтверждением пока нет. Повтори /check через минуту.");
     });
-  } catch {
+  } catch (err) {
+    if (err.mailFailure) console.warn(err.mailFailure);
     return commit((state,box)=>{ box.problem=true; return null; });
   }
 }

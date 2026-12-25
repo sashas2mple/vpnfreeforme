@@ -1,9 +1,9 @@
-import {message,releaseTask,subscription} from "./bot.mjs";
+import {mailProviders,message,releaseTask,subscription} from "./bot.mjs";
 
 // The webhook persists a user action. Only a private button press can create work.
 export function enqueue(state,job,now) {
   const box=state.users[job.id].box;
-  box.pending={check:job.check,autoVpn:!!job.autoVpn,expires:now+86400000};
+  box.pending={check:job.check,autoVpn:!!job.autoVpn,queuedAt:now,expires:now+86400000};
   box.leaseUntil=box.pending.expires;
   delete box.problem;
   if (job.autoVpn) return message(state,job.id,
@@ -46,13 +46,16 @@ export function mailControl(state,path,body,now) {
   if (!task || !box.lease || box.lease!==body.lease || !(task.runningUntil>now) ||
       !(task.expires>now)) return {ok:false};
   if (path==="/mail/reserve") {
+    const provider=body.provider ?? "mail.tm";
+    if (!mailProviders.includes(provider) || (box.address && (box.provider ?? "mail.tm")!==provider)) return {ok:false};
     if(typeof body.address!=="string" || !body.address.startsWith(box.local+"@") ||
        !/^[a-z0-9]+@[a-z0-9.-]+$/i.test(body.address) || (box.address && box.address!==body.address)) return {ok:false};
     if (!box.address) {
       box.address=body.address;
+      box.provider=provider;
       box.ready=false;
     }
-    return {ok:true};
+    return {ok:true,provider};
   }
   if (path==="/mail/start") {
     // Commit before the form submission, so an ambiguous response never causes a second trial.
