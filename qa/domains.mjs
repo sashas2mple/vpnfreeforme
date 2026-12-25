@@ -1,9 +1,10 @@
 // Read-only diagnosis. No bot, private mailbox, Worker or credentials are involved.
 let usable=false;
-for (const accept of ["application/ld+json","application/json"]) {
-  const result={accept};
+for (const provider of ["mail.tm","mail.gw"]) {
+  const accept="application/ld+json";
+  const result={provider};
   try {
-    const response=await fetch("https://api.mail.tm/domains",{
+    const response=await fetch("https://api."+provider+"/domains",{
       headers:{Accept:accept,"User-Agent":"vpnfreeforme/1.0 (+https://github.com/sashas2mple/vpnfreeforme)"},
       signal:AbortSignal.timeout(8000),redirect:"manual"
     });
