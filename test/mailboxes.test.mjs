@@ -63,7 +63,11 @@ test("new button makes independent boxes, retains previous mail and binds checks
 test("mailbox pages and passwords stay private",async t=>{
   const {state,input,run,api}=harness(t);
   const board=input(2,"/start").reply_markup.keyboard.flat().map(b=>b.text);
-  assert.deepEqual(board,["⚡ Получить VPN","Новая почта","Мои ящики","Случайный пароль"]);
+  assert.deepEqual(board,["⚡ Получить VPN"]);
+  const help=input(2,"/help");
+  assert.match(help.text,/\/newmail/);
+  assert.doesNotMatch(help.text,/\/users/);
+  assert.deepEqual(help.reply_markup.keyboard,[[{text:"⚡ Получить VPN"}]]);
   const pw=input(2,"Случайный пароль");
   const value=pw.reply_markup.inline_keyboard[0][0].copy_text.text;
   assert.equal(value.length,24);

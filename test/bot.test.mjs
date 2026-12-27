@@ -113,7 +113,7 @@ test("webhook authentication, encryption, replays and idempotent notice",async t
   assert.ok(!db.prepare("SELECT payload FROM bot_state").get().payload.includes(url));
   assert.ok((await (await call("telegram",msg(2,"/new"))).json()).text.includes(url));
   const start=await (await call("telegram",msg(2,"/start"))).json();
-  assert.ok(start.reply_markup.keyboard.flat().some(b=>b.text==="🔑 Моя ссылка"));
+  assert.deepEqual(start.reply_markup.keyboard,[[{text:"⚡ Получить VPN"}]]);
   let count=0;
   const dispatches=[];
   env.GH_REPO="example/project";
@@ -135,10 +135,8 @@ test("webhook authentication, encryption, replays and idempotent notice",async t
     return Response.json({token:"sample"});
   });
   const menu=await (await call("telegram",msg(1,"/start"))).json();
-  assert.equal(menu.reply_markup.keyboard[0][0].text,"⚡ Получить VPN");
-  const key=menu.reply_markup.keyboard[1][0].text;
-  assert.equal(key,"Новая почта");
-  const request=msg(1,key);
+  assert.deepEqual(menu.reply_markup.keyboard,[[{text:"⚡ Получить VPN"}]]);
+  const request=msg(1,"/newmail");
   const results=await Promise.all([call("telegram",request),call("telegram",msg(1,"/mail"))]);
   const responses=await Promise.all(results.map(r=>r.text()));
   assert.equal(responses.filter(r=>r==="OK").length,1);

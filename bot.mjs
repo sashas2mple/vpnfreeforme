@@ -46,8 +46,7 @@ function sendMessage(id, text, extra) {
 }
 
 export function message(state, id, text, extra = {}) {
-  const keyboard = [[{text: GET_VPN}],[{text: CREATE},{text: BOXES}],[{text: GENERATE}]];
-  if (state.users[id]?.url) keyboard.push([{text:GET}]);
+  const keyboard = [[{text: GET_VPN}]];
   return sendMessage(id, text, {reply_markup: {keyboard, resize_keyboard: true, is_persistent: true}, ...extra});
 }
 
@@ -62,7 +61,8 @@ export function subscriptionMessage(id, url) {
   });
 }
 
-const how = "«⚡ Получить VPN» начинает новую заявку с новым ящиком. Используй кнопку, только если тебе доступен пробный период. Сохранённая ссылка — /new.\n\n«Продолжить по письму» проверяет выбранный ящик без повторной отправки формы. Адреса доступны в разделе «Мои ящики».\n\n«Новая почта» создаёт отдельный ящик. «Случайный пароль» не меняет данные ящиков.";
+const how = "Нажми «⚡ Получить VPN», чтобы начать новую заявку, если тебе доступен пробный период.\n\n/new — моя ссылка\n/status — статус заявки\n/help — все команды";
+const help = "/getvpn — новая заявка VPN\n/new — моя ссылка\n/status — статус заявки\n/setup — подключение VPN\n\n/boxes — мои ящики\n/mail — текущий ящик\n/newmail — новая почта\n/check — проверить письмо\n/password — случайный пароль\n/forget — удалить все ящики и ссылку из бота\n\nЧтобы продолжить прежнюю заявку, выбери ящик в /boxes и нажми «Продолжить по письму».";
 const links = {reply_markup: {inline_keyboard: [
   [{text:"Открыть POWER.VPN", url: TRIAL}, {text:"Личный кабинет", url: ACCOUNT}]
 ]}};
@@ -121,7 +121,7 @@ function listMailboxes(state,id,page,now) {
   const user=state.users[id];
   const boxes=[user.box,...(user.history || [])].filter(box=>box?.address && box.ready);
   if(!boxes.length) return message(state,id,user.box?.pending?.expires>now
-    ? "Создание ящика ещё в очереди." : "Пока нет готовых ящиков. Нажми «Новая почта».");
+    ? "Создание ящика ещё в очереди." : "Пока нет готовых ящиков. Создать ящик — /newmail.");
   const size=6;
   const last=Math.ceil(boxes.length/size)-1;
   page=Math.min(page,last);
@@ -285,7 +285,7 @@ export function handle(state, update, now = Date.now(), issuer = null) {
       if(active?.ready) user.history.unshift(active);
       active=user.box=requested;
     }
-    if (check && !user.box?.ready) return reply("Сначала создай ящик или открой один из «Моих ящиков».");
+    if (check && !user.box?.ready) return reply("Создай ящик через /newmail или открой сохранённый в /boxes.");
     if (create || !user.box) {
       if (active?.ready) (user.history ??= []).unshift(active);
       user.box={local:randomToken().slice(0,18),password:password(),sitePassword:password()};
@@ -321,7 +321,8 @@ export function handle(state, update, now = Date.now(), issuer = null) {
       const http=user.box?.formHTTP ? " · HTTP "+user.box.formHTTP : "";
       return reply((status || "Активных запросов нет.")+(form ? "\nПервая форма"+http+" — "+labels[form]+"." : ""));
     }
-    return reply((status ? status+"\n\n" : "")+how+(admin ? "\n\n/invite — пригласить участника\n/users — управление доступом" : ""));
+    if (text==="/help") return reply(help+(admin ? "\n\n/invite — пригласить участника\n/users — управление доступом" : ""));
+    return reply((status ? status+"\n\n" : "")+how);
   }
   const url = subscription(text);
   if (url) {
@@ -329,7 +330,7 @@ export function handle(state, update, now = Date.now(), issuer = null) {
     if (user.box?.pending?.autoVpn) releaseTask(user.box);
     user.url = url;
     delete user.last;
-    return reply("Сохранил твою ссылку. Нажми «🔑 Моя ссылка», чтобы получить её.", {protect_content:true});
+    return reply("Сохранил твою ссылку. Открыть её можно через /new.", {protect_content:true});
   }
   if (mine && subscription(user.url)) {
     if (user.last && now - user.last < 5000) return;

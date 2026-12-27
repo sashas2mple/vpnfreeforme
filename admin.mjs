@@ -29,16 +29,9 @@ async function main(){
   if(mode==="activate" || mode==="menu"){
     await api("setMyCommands",{commands:[
       {command:"getvpn",description:"Начать новую заявку VPN с новой почтой"},
-      {command:"newmail",description:"Создать новый почтовый ящик"},
-      {command:"boxes",description:"Мои ящики"},
-      {command:"mail",description:"Текущий ящик"},
-      {command:"check",description:"Проверить письмо POWER.VPN"},
-      {command:"status",description:"Проверить состояние запроса"},
       {command:"new",description:"Моя ссылка VPN"},
-      {command:"setup",description:"Как подключить VPN"},
-      {command:"password",description:"Создать случайный пароль"},
-      {command:"forget",description:"Удалить из бота все ящики и ссылку"},
-      {command:"start",description:"Открыть меню"}
+      {command:"status",description:"Статус заявки"},
+      {command:"help",description:"Все команды"}
     ]});
   }
   const health=await api("/health");
