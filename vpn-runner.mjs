@@ -1,5 +1,5 @@
 import {setTimeout as sleep} from "node:timers/promises";
-import {findConfirmation,openMailbox,providerPage,subscription,TRIAL} from "./bot.mjs";
+import {findConfirmation,mailIssue,openMailbox,providerPage,subscription,TRIAL} from "./bot.mjs";
 import {submitAndObserve} from "./trial-report.mjs";
 
 // A rendered success heading is optional. The trusted confirmation email is authoritative.
@@ -7,16 +7,17 @@ async function waitForMail(inbox,signal,form) {
   const timeout=AbortSignal.timeout(form ? 90000 : 20000);
   const deadline=AbortSignal.any([signal,timeout]);
   const seen=new Set();
+  const report={};
   try {
     for (;;) {
       deadline.throwIfAborted();
-      const link=await findConfirmation(inbox,deadline,seen);
+      const link=await findConfirmation(inbox,deadline,seen,report);
       if (link) return link;
       await sleep(4000,null,{signal:deadline});
     }
   } catch(err) {
     if (!timeout.aborted) throw err;
-    throw Object.assign(Error("No confirmation"),{reason:seen.size ? "unrecognized" : "missing"});
+    throw Object.assign(Error("No confirmation"),{reason:report.reason || "missing"});
   }
 }
 
@@ -252,7 +253,7 @@ export async function runAutoVpn(job,control,{probe=false,onForm}={}) {
   } catch (err) {
     if (probe && page && !page.isClosed()) await diagnostic(page).catch(()=>{});
     // Playwright exceptions can include credentials, mail addresses and URLs.
-    const reason=["missing","unrecognized","rejected","challenge"].includes(err?.reason) ? err.reason : undefined;
+    const reason=mailIssue(err?.reason) || ["missing","rejected","challenge"].includes(err?.reason) ? err.reason : undefined;
     const preflight=stage==="trial form" ? {
       step:info.step,http:info.http,timeout:err?.name==="TimeoutError",
       network:err?.message?.match(/net::(ERR_[A-Z_]+)/)?.[1]

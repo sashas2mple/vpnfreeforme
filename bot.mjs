@@ -98,12 +98,11 @@ export function vpnRecovery(id,box,reason) {
       challenge:"Сайт запросил проверку, которую нужно пройти самостоятельно.",
       rejected:"Форма вернула ошибку. Проверь ответ выше и условия пробного доступа.",
       unreported:"Не удалось получить результат первой формы. Неизвестно, принял ли сайт заявку. Проверь письмо в этом ящике.",
-      unrecognized:"В ящике есть письма, но безопасную ссылку подтверждения найти не удалось.",
       confirmation:"Не удалось открыть подтверждение. Нажми «Проверить письмо», чтобы открыть его самостоятельно.",
       mailbox:"Не удалось прочитать этот ящик. Он мог истечь. Повтори проверку позже.",
       missing:"В этом ящике пока нет письма с подтверждением."
     };
-    text=notices[reason] || notices.missing;
+    text=mailIssue(reason) || notices[reason] || notices.missing;
     if (["challenge","missing"].includes(reason)) {
       text+="\nЕсли заявка не отправлена, скопируй адрес и заверши форму на сайте. Когда письмо придёт, нажми «Продолжить по письму».";
     }
@@ -353,23 +352,91 @@ export function providerPage(u) {
   return u.protocol==="https:" && !u.username && !u.password && !u.port && providerHosts.has(u.hostname);
 }
 
-export function confirmation(msg) {
-  const sender = msg?.from?.address;
-  if (typeof sender !== "string" || !/^[^\s@]+@(?:[a-z0-9-]+\.)*(?:power-vp\.pro|power-vps\.pro|power-vpn\.ru|powerhost\.pro|power-app\.io|powernord\.pro)$/i.test(sender)) return;
-  const body = [msg.text,...[msg.html].flat()].join("\n").replaceAll("&amp;","&");
-  if (!/подтверд|активир|verify|confirm/i.test(body)) return;
-  const candidates = new Set();
-  for (const item of body.match(/https:\/\/[^\s"'<>]+/g) || []) {
-    try {
-      const u = new URL(item.replace(/[.,);]+$/,""));
-      if (!providerPage(u) || u.hash || u.href.length>1000) continue;
-      if (!/confirm|verify|activate|magic|\/trial\//i.test(u.pathname + u.search) && !u.searchParams.get("token")) continue;
-      if (/redirect|return_url|unsubscribe|\.png|\.jpg|\.svg/i.test(decodeURIComponent(u.href))) continue;
-      if ([...u.searchParams.values()].some(value=>/^(?:https?:)?\/\//i.test(value.trim()))) continue;
-      candidates.add(u.href);
-    } catch {}
+const mailIssues={
+  sender:"Адрес отправителя не входит в список разрешённых отправителей VPN.",
+  empty:"Почтовый сервис пока не отдал текст письма. Повтори проверку позже.",
+  unrecognized:"В письме не нашёл кнопку или ссылку подтверждения.",
+  host:"Кнопка подтверждения ведёт на домен вне списка VPN. Ссылку не открывал.",
+  unsafe:"Ссылка в письме содержит неподдерживаемый адрес или перенаправление. Ссылку не открывал.",
+  ambiguous:"В письме несколько разных ссылок подтверждения. Не могу безопасно выбрать одну."
+};
+export function mailIssue(reason) {
+  return Object.hasOwn(mailIssues,reason) ? mailIssues[reason] : "";
+}
+
+function decodeMailEntities(text) {
+  const codes={amp:"&",quot:'"',apos:"'",lt:"<",gt:">",nbsp:" ",colon:":",sol:"/",equals:"="};
+  return text.replace(/&(amp|quot|apos|lt|gt|nbsp|colon|sol|equals|#\d{1,7}|#x[\da-f]{1,6});/gi,(all,key)=>{
+    if (key[0]!=="#") return codes[key.toLowerCase()];
+    const n=Number(key.slice(1).replace(/^x/i,"0x"));
+    return n>0 && n<=0x10ffff ? String.fromCodePoint(n) : all;
+  });
+}
+
+function mailBody(value) {
+  if (typeof value!=="string") return "";
+  // Handle providers passing through quoted-printable HTML without decoding.
+  if (/\bhref=3D/i.test(value)) {
+    value=value.replace(/=\r?\n/g,"").replace(/(?:=[0-9a-f]{2})+/gi,chunk=>{
+      try {return decodeURIComponent(chunk.replaceAll("=","%"))} catch {return chunk}
+    });
   }
-  if (candidates.size === 1) return [...candidates][0];
+  return value;
+}
+
+const actionLabel=/подтверд|активир|получить\s+(?:тест|доступ)|задать\s+пароль|verify|confirm|activate/i;
+const actionPath=/confirm|verify|activate|magic|\/trial\/|set[-_]?password/i;
+
+export function inspectConfirmation(msg) {
+  const from=typeof msg?.from==="string" ? msg.from : msg?.from?.address;
+  const rawSender=typeof from==="string" ? from.trim() : "";
+  const sender=rawSender.match(/^[^<>,@]*<([^<>]+)>$/)?.[1] ?? rawSender;
+  if (!/^[^\s@<>]+@(?:[a-z0-9-]+\.)*(?:power-vp\.pro|power-vps\.pro|power-vpn\.ru|powerhost\.pro|power-app\.io|powernord\.pro)$/i.test(sender)) return {reason:"sender"};
+  const html=[msg.html].flat().map(mailBody).join("\n");
+  const text=mailBody(msg.text);
+  if (!html.trim() && !text.trim()) return {reason:"empty"};
+  const visible=html.replace(/<[^>]*>/g," ");
+  const context=decodeMailEntities([msg.subject,text,visible].join(" "));
+  const candidates=new Set();
+  let reason="unrecognized";
+  function consider(raw,button=false) {
+    const value=decodeMailEntities(raw).trim();
+    if (!/^https:\/\//i.test(value) || value.length>1000 || /[\s\\\u0000-\u001f]/.test(value)) {
+      if (button) reason="unsafe";
+      return;
+    }
+    try {
+      const u=new URL(value);
+      const decoded=decodeURIComponent(u.href);
+      const action=actionPath.test(u.pathname+u.search+u.hash);
+      const key=[...u.searchParams].some(([k,v])=>/^(?:token|confirm_code|verify_code|activation_key|code|key)$/i.test(k) && v);
+      if (!button && !action && !(key && actionLabel.test(context))) return;
+      if (!button && !actionLabel.test(context) && !/confirm|verify|activate/i.test(u.pathname+u.search)) return;
+      if (!providerPage(u)) {reason="host";return}
+      if (u.href.length>1000 || (u.hash && !/^#\/?(?:confirm|verify|activate|trial|set-password)(?:[/?=]|$)/i.test(u.hash)) ||
+          /redirect|return[_-]?url|unsubscribe|logout|\/(?:pay|order|delete)(?:[/?#]|$)|\.(?:png|jpg|svg|gif)(?:[?#]|$)/i.test(decoded) ||
+          /https?:\/\/|[\\\u0000-\u001f]|(?:^|[=/?&])\/\//i.test(decoded.slice(u.origin.length)) ||
+          [...u.searchParams.values()].some(v=>/^(?:https?:)?\/\//i.test(v.trim()))) {reason="unsafe";return}
+      if (!action && !key && (!button || (u.pathname==="/" && !u.search))) return;
+      candidates.add(u.href);
+    } catch {if (button) reason="unsafe"}
+  }
+  // Match a button to its own href. Keep distinct URLs ambiguous even across text and HTML.
+  for (const match of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)) {
+    const href=match[1].match(/(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    if (!href) continue;
+    const label=decodeMailEntities(match[2].replace(/<[^>]*>/g," ")).replace(/\s+/g," ").trim();
+    consider(href[1]??href[2]??href[3],actionLabel.test(label));
+  }
+  for (const item of (text+"\n"+visible).match(/https:\/\/[^\s"'<>]+/gi) || []) {
+    consider(item.replace(/[.,);»\]]+$/,""));
+  }
+  if (candidates.size===1) return {link:[...candidates][0]};
+  return {reason:candidates.size>1 ? "ambiguous" : reason};
+}
+
+export function confirmation(msg) {
+  return inspectConfirmation(msg).link;
 }
 
 // Saved mailboxes from before provider selection always belong to Mail.tm.
@@ -459,13 +526,16 @@ export async function openMailbox(mail,reserve,signal) {
   return {token,address,provider};
 }
 
-export async function findConfirmation({provider,token},signal,seen=new Set()) {
+export async function findConfirmation({provider,token},signal,seen=new Set(),report={}) {
   const inbox=mailItems(await mailAPI(provider,"messages",null,token,signal));
-  for(const item of inbox.slice(0,5)){
+  for(const item of inbox.slice(0,10)){
     if (typeof item?.id!=="string" || !/^[a-z0-9_-]{1,150}$/i.test(item.id) || seen.has(item.id)) continue;
-    const link=confirmation(await mailAPI(provider,"messages/"+item.id,null,token,signal));
+    const detail=await mailAPI(provider,"messages/"+item.id,null,token,signal);
+    const {link,reason}=inspectConfirmation({...detail,from:detail?.from ?? item.from,subject:detail?.subject ?? item.subject});
     if(link) return link;
-    seen.add(item.id);
+    // A mailbox can expose the envelope before the body is available.
+    if (reason!=="empty") seen.add(item.id);
+    if (!report.reason || report.reason==="sender" || report.reason==="empty") report.reason=reason;
   }
 }
 
@@ -491,13 +561,14 @@ export async function mailReply({mail,check,id},store) {
       box.lastShown=state.users[id].mailTime;
       return showMailbox(state,id,box);
     });
-    const link=await findConfirmation(opened);
+    const report={};
+    const link=await findConfirmation(opened,undefined,new Set(),report);
     return commit((state,box)=>{
       box.ready=true;
       if(link) return message(state,id,
         "Письмо пришло. Открой подтверждение, затем скопируй из кабинета ссылку подписки и отправь сюда. Пароль присылать не нужно.",
         {protect_content:true,reply_markup:{inline_keyboard:[[{text:"Подтвердить и получить тест",url:link}]]}});
-      return message(state,id,"Письма с подтверждением пока нет. Повтори /check через минуту.");
+      return message(state,id,mailIssue(report.reason) || "Письма с подтверждением пока нет. Повтори /check через минуту.");
     });
   } catch (err) {
     if (err.mailFailure) console.warn(err.mailFailure);
