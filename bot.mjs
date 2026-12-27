@@ -357,7 +357,12 @@ const mailIssues={
   empty:"Почтовый сервис пока не отдал текст письма. Повтори проверку позже.",
   unrecognized:"В письме не нашёл кнопку или ссылку подтверждения.",
   host:"Кнопка подтверждения ведёт на домен вне списка VPN. Ссылку не открывал.",
-  unsafe:"Ссылка в письме содержит неподдерживаемый адрес или перенаправление. Ссылку не открывал.",
+  scheme:"В кнопке письма нет полного адреса с HTTPS. Переход не выполнялся.",
+  malformed:"Не удалось прочитать адрес кнопки из-за его формата или кодировки.",
+  length:"Адрес подтверждения длиннее 2048 символов. Переход не выполнялся.",
+  fragment:"Бот не распознал часть ссылки после знака #. Переход не выполнялся.",
+  destination:"В ссылке указан переход за пределы разрешённых страниц VPN или вложенный адрес. Переход не выполнялся.",
+  unrelated:"Ссылка ведёт на оплату, выход, отписку или файл. Она не подходит для подтверждения.",
   ambiguous:"В письме несколько разных ссылок подтверждения. Не могу безопасно выбрать одну."
 };
 export function mailIssue(reason) {
@@ -386,6 +391,40 @@ function mailBody(value) {
 
 const actionLabel=/подтверд|активир|получить\s+(?:тест|доступ)|задать\s+пароль|verify|confirm|activate/i;
 const actionPath=/confirm|verify|activate|magic|\/trial\/|set[-_]?password/i;
+const returnParam=/^(?:redirect(?:[-_]?(?:to|ur[li]))?|return(?:[-_]?(?:to|ur[li]))?|next|continue|backurl)$/i;
+
+// Validate a return destination separately. Never change a signed confirmation URL
+// and never follow the return parameter as the confirmation itself.
+function allowedReturn(value,origin) {
+  if (!/^(?:\/(?!\/)|https:\/\/)/i.test(value) || /[%\\\s?#@]/.test(value)) return false;
+  const target=new URL(value,origin);
+  return providerPage(target) && /^\/(?:(?:my|account|cabinet|dashboard)\/?)?$/i.test(target.pathname);
+}
+
+function confirmationProblem(u,button) {
+  if (!providerPage(u)) return "host";
+  if (u.href.length>2048) return "length";
+  const path=decodeURIComponent(u.pathname);
+  const fragment=decodeURIComponent(u.hash);
+  if (/[\u0000-\u001f\u007f\\]/.test(decodeURIComponent(u.href))) return "malformed";
+  if (/unsubscribe|logout|\/(?:pay|order|delete)(?:\/|$)|\.(?:png|jpg|svg|gif)$/i.test(path)) return "unrelated";
+  if (/redirect|return[_-]?url|\/\/|%2f|%5c/i.test(path)) return "destination";
+  if (fragment && !/^#\/?(?:confirm|verify|activate|trial|set[-_]?password)(?:[/?=]|$)/i.test(fragment) &&
+      !(button && actionPath.test(path) && /^#[\w-]{16,512}$/.test(fragment))) return "fragment";
+  if (/redirect|return[_-]?url|\/\/|%2f|%5c/i.test(fragment)) return "destination";
+  let hasReturn=false;
+  for (const [name,value] of u.searchParams) {
+    if (returnParam.test(name)) {
+      if (hasReturn || !allowedReturn(value,u.origin)) return "destination";
+      hasReturn=true;
+      continue;
+    }
+    if (/unsubscribe|logout/i.test(name)) return "unrelated";
+    if (/redirect|return[_-]?url|\/\/|%(?:25|2f|5c)/i.test(name) ||
+        /\/\/|%(?:25|2f|5c)|^(?:[a-z][\w+.-]*):|(?:^|[?&])(?:redirect|return[_-]?url)=/i.test(value)) return "destination";
+    if (/^(?:action|mode)$/i.test(name) && /unsubscribe|logout|delete|order|pay/i.test(value)) return "unrelated";
+  }
+}
 
 export function inspectConfirmation(msg) {
   const from=typeof msg?.from==="string" ? msg.from : msg?.from?.address;
@@ -398,28 +437,28 @@ export function inspectConfirmation(msg) {
   const visible=html.replace(/<[^>]*>/g," ");
   const context=decodeMailEntities([msg.subject,text,visible].join(" "));
   const candidates=new Set();
-  let reason="unrecognized";
+  let reason="unrecognized",buttonIssue=false;
   function consider(raw,button=false) {
-    const value=decodeMailEntities(raw).trim();
-    if (!/^https:\/\//i.test(value) || value.length>1000 || /[\s\\\u0000-\u001f]/.test(value)) {
-      if (button) reason="unsafe";
-      return;
+    function reject(issue) {
+      if (!buttonIssue) reason=issue;
+      if (button) buttonIssue=true;
     }
+    const value=decodeMailEntities(raw).trim();
+    if (!/^https:\/\//i.test(value)) return button && reject("scheme");
+    if (value.length>2048) return reject("length");
+    if (/[\s\\\u0000-\u001f]/.test(value)) return reject("malformed");
     try {
       const u=new URL(value);
-      const decoded=decodeURIComponent(u.href);
-      const action=actionPath.test(u.pathname+u.search+u.hash);
+      const action=actionPath.test(u.pathname+u.hash) ||
+        [...u.searchParams].some(([name,v])=>actionPath.test(name) || (/^(action|mode)$/i.test(name) && actionPath.test(v)));
       const key=[...u.searchParams].some(([k,v])=>/^(?:token|confirm_code|verify_code|activation_key|code|key)$/i.test(k) && v);
       if (!button && !action && !(key && actionLabel.test(context))) return;
       if (!button && !actionLabel.test(context) && !/confirm|verify|activate/i.test(u.pathname+u.search)) return;
-      if (!providerPage(u)) {reason="host";return}
-      if (u.href.length>1000 || (u.hash && !/^#\/?(?:confirm|verify|activate|trial|set-password)(?:[/?=]|$)/i.test(u.hash)) ||
-          /redirect|return[_-]?url|unsubscribe|logout|\/(?:pay|order|delete)(?:[/?#]|$)|\.(?:png|jpg|svg|gif)(?:[?#]|$)/i.test(decoded) ||
-          /https?:\/\/|[\\\u0000-\u001f]|(?:^|[=/?&])\/\//i.test(decoded.slice(u.origin.length)) ||
-          [...u.searchParams.values()].some(v=>/^(?:https?:)?\/\//i.test(v.trim()))) {reason="unsafe";return}
+      const issue=confirmationProblem(u,button);
+      if (issue) return reject(issue);
       if (!action && !key && (!button || (u.pathname==="/" && !u.search))) return;
       candidates.add(u.href);
-    } catch {if (button) reason="unsafe"}
+    } catch {if (button) reject("malformed")}
   }
   // Match a button to its own href. Keep distinct URLs ambiguous even across text and HTML.
   for (const match of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi)) {
@@ -431,6 +470,7 @@ export function inspectConfirmation(msg) {
   for (const item of (text+"\n"+visible).match(/https:\/\/[^\s"'<>]+/gi) || []) {
     consider(item.replace(/[.,);»\]]+$/,""));
   }
+  if (buttonIssue) return {reason};
   if (candidates.size===1) return {link:[...candidates][0]};
   return {reason:candidates.size>1 ? "ambiguous" : reason};
 }

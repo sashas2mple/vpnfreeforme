@@ -20,11 +20,32 @@ test("reject untrusted or ambiguous buttons without publishing their contents",(
   const check=(html,reason)=>assert.deepEqual(inspectConfirmation({from,html}),{reason});
   check(anchor(button)+anchor(button+"2"),"ambiguous");
   check(anchor("https://power-app.io.evil.invalid/confirm"),"host");
-  check(anchor("https://power-app.io/confirm?redirect=https%3A%2F%2Fexample.org"),"unsafe");
-  check(anchor("https://power-app.io/order/"),"unsafe");
-  check(anchor("http://power-app.io/confirm"),"unsafe");
+  check(anchor("https://power-app.io/confirm?redirect=https%3A%2F%2Fexample.org"),"destination");
+  check(anchor("https://power-app.io/order/"),"unrelated");
+  check(anchor("http://power-app.io/confirm"),"scheme");
+  check(anchor(button+"#wrong"),"fragment");
+  check(anchor(button+"%ZZ"),"malformed");
+  check(anchor(button+"x".repeat(2048)),"length");
   assert.equal(confirmation({from:"bad@evil.test",html:anchor(button)}),undefined);
   assert.equal(confirmation({from,html:'<a href="'+button+'">Новости</a>'}),undefined);
+});
+
+test("keep the original confirmation URL with a verified account return",()=>{
+  const base="https://power-vp.pro/free-trial/confirm/?token=abc_redirect_xyz";
+  const accept=url=>assert.equal(confirmation({from,html:anchor(url)}),url);
+  accept(base);
+  accept(base+"&redirect=%2Fmy%2F");
+  accept(base+"&return_url=https%3A%2F%2Fpower-app.io%2Faccount");
+  accept(base+"#abcdefgh12345678");
+  for (const param of [
+    "next=%2F%2Fother.invalid","return_url=%2Fcheckout","redirect=javascript:alert(1)",
+    "redirect_to=https://power-app.io.evil.invalid/my","redirect=%252F%252Fother.invalid",
+    "redirect=/my/&next=/account","redirect=/my/?target=other","redirect=https://power-app.io@other.invalid/my",
+    "%72edirect=%2F%5Cevil.invalid","continue=https://power-app.io/redirect","url=https://other.invalid"
+  ]) {
+    assert.equal(confirmation({from,html:anchor(base+"&"+param)}),undefined);
+  }
+  assert.deepEqual(inspectConfirmation({from,html:anchor(base+"&redirect=https://other.invalid"),text:base}),{reason:"destination"});
 });
 
 test("retry an incomplete body within the same mailbox and use the envelope sender",async t=>{
