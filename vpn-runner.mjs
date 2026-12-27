@@ -24,25 +24,61 @@ function checkPage(page) {
   if (!providerPage(new URL(page.url()))) throw Error("Unexpected page");
 }
 
-async function requestTrial(page,address,start,signal) {
-  await page.goto(TRIAL,{waitUntil:"domcontentloaded"});
+// Only pre-submit steps are retriable. Never click a submit button to open a dialog.
+export async function requestTrial(page,address,start,signal,info) {
+  info.step="page";
+  const response=await page.goto(TRIAL,{waitUntil:"domcontentloaded",timeout:22000});
+  info.http=response?.status();
   checkPage(page);
-  const reject=page.getByRole("button",{name:/^Отклонить$/i}).first();
-  // A cookie banner can appear after DOMContentLoaded and obscure the signup form.
-  await page.addLocatorHandler(reject,()=>reject.click(),{times:1});
-  const offer=/Получить тест бесплатно/i;
-  const open=page.locator("[data-open-trial]:visible").or(page.getByRole("button",{name:offer})).or(page.getByRole("link",{name:offer}));
-  const trial=page.locator('form[data-guest-form="trial"]');
-  const email=await trial.count() ? trial.locator('input[name="email"]')
-    : page.locator('input[type="email"]:visible, input[placeholder="name@mail.ru"]:visible').first();
-  if (!await email.isVisible()) await open.first().click();
-  await email.waitFor();
+  if (!response?.ok()) throw Error("Trial page unavailable");
+  const reject=page.locator("[data-cookie-reject]:visible").or(page.getByRole("button",{name:/^Отклонить$/i})).first();
+  await page.addLocatorHandler(reject,()=>reject.click({timeout:2500}),{times:1});
+  // Avoid the mobile header, the sticky duplicate and all order/payment forms.
+  const trial=page.locator('form[data-guest-form="trial"]:visible, #trial-dialog form:visible, form[data-trial-form]:visible');
+  const alternative=page.locator('form:visible:not([data-guest-form="order"]):not([action*="order"]):not([action*="pay"])')
+    .filter({has:page.locator('input[type="email"]:visible, input[name="email"]:visible')})
+    .filter({has:page.getByRole("button",{name:/получить (?:тест|на почту|ссылку на почту)|отправить (?:на почту|ссылку)/i})});
+  const current=async()=>await trial.count() ? trial : alternative;
+  const main=page.locator('main [data-open-trial]:visible, .landing-hero [data-open-trial]:visible');
+  const triggers=page.locator('[data-open-trial]:visible:not([tabindex="-1"]), [aria-controls="trial-dialog"]:visible');
+  const named=page.locator('button[type="button"]:visible, a[href="#trial-dialog"]:visible')
+    .filter({hasText:/получить тест|3 дня бесплатно|пробный доступ/i});
+  const ready=trial.or(alternative).first();
+  if (!await ready.isVisible()) {
+    info.step="open";
+    const launcher=await main.count() ? main : await triggers.count() ? triggers : named;
+    await launcher.first().or(ready).first().waitFor({timeout:8000});
+    if (!await ready.isVisible()) {
+      checkPage(page);
+      await launcher.first().click({timeout:6000});
+    }
+    info.step="dialog";
+    await ready.waitFor({timeout:8000});
+  }
+  info.step="email";
+  const form=await current();
+  if (await form.count()!==1) throw Error("Ambiguous trial form");
+  const email=form.locator('input[name="email"]:visible, input[type="email"]:visible, input[placeholder="name@mail.ru"]:visible');
+  await email.waitFor({timeout:5000});
   checkPage(page);
-  await email.fill(address);
-  const form=email.locator("xpath=ancestor::form[1]");
-  const submit=await form.count() ? form.locator('button[type="submit"]').or(form.getByRole("button",{name:offer}))
-    : page.getByRole("button",{name:offer}).last();
-  await submit.click({trial:true});
+  info.step="fill";
+  await email.fill(address,{timeout:5000});
+  if (await email.inputValue({timeout:1500})!==address) throw Error("Email not retained");
+  info.step="submit";
+  const explicit=form.locator('button[type="submit"]:visible,input[type="submit"]:visible');
+  const submit=await explicit.count() ? explicit : form.getByRole("button",{
+    name:/получить (?:тест|на почту|ссылку на почту)|отправить (?:на почту|ссылку)/i
+  });
+  await submit.waitFor({timeout:5000});
+  try {
+    await submit.click({trial:true,timeout:6000});
+  } catch(err) {
+    if (await form.locator("[data-captcha] iframe:visible").count()) info.step="challenge";
+    else if (await submit.isDisabled({timeout:1000}).catch(()=>false)) info.step="disabled";
+    throw err;
+  }
+  checkPage(page);
+  info.step="lease";
   await start();
   checkPage(page);
   return submitAndObserve(page,form,submit,address,signal);
@@ -146,6 +182,7 @@ export async function runAutoVpn(job,control,{probe=false,onForm}={}) {
   let browser,page;
   const stop=()=>browser?.close().catch(()=>{});
   let stage="browser";
+  const info={};
   try {
     const {chromium}=await import("playwright");
     browser=await chromium.launch({headless:true,timeout:15000});
@@ -180,13 +217,14 @@ export async function runAutoVpn(job,control,{probe=false,onForm}={}) {
     },signal);
     let form;
     if (!resume) {
+      mail.address=inbox.address;
+      mail.ready=true;
       stage="trial form";
       form=await requestTrial(page,inbox.address,async()=>{
         await claim("/mail/start");
-        mail.address=inbox.address;
         mail.vpnRequested=true;
         stage="form submission";
-      },signal);
+      },signal,info);
       stage="form response";
       // Report only after the Worker rechecks ownership and consumes this reporting slot.
       await claim("/mail/report",{outcome:form.outcome,http:form.http});
@@ -215,7 +253,11 @@ export async function runAutoVpn(job,control,{probe=false,onForm}={}) {
     if (probe && page && !page.isClosed()) await diagnostic(page).catch(()=>{});
     // Playwright exceptions can include credentials, mail addresses and URLs.
     const reason=["missing","unrecognized","rejected","challenge"].includes(err?.reason) ? err.reason : undefined;
-    throw Object.assign(Error("VPN request failed"),{stage,reason,mailFailure:err?.mailFailure});
+    const preflight=stage==="trial form" ? {
+      step:info.step,http:info.http,timeout:err?.name==="TimeoutError",
+      network:err?.message?.match(/net::(ERR_[A-Z_]+)/)?.[1]
+    } : undefined;
+    throw Object.assign(Error("VPN request failed"),{stage,reason,preflight,mailFailure:err?.mailFailure});
   } finally {
     signal.removeEventListener("abort",stop);
     await stop();

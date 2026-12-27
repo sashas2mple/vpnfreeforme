@@ -8,14 +8,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "domains — доступность почты без регистрации, requests — очередь, listen — ждать 10 минут, probe и vpn-probe создают аккаунты"
+        description: "requests — очередь, connect — подключить запуск по кнопке, listen — ждать 10 минут, standby — 30 минут, domains — домены, probe и vpn-probe создают аккаунты"
         type: choice
         default: domains
-        options: [domains, probe, vpn-probe, requests, listen]
+        options: [domains, probe, vpn-probe, requests, listen, standby, connect]
 permissions:
   contents: read
 concurrency:
-  group: vpn-mail
+  group: ${{ (inputs.mode == 'standby' || inputs.mode == 'listen') && 'vpn-standby' || 'vpn-mail' }}
   cancel-in-progress: false
 jobs:
   domains:
@@ -34,7 +34,7 @@ jobs:
   mail:
     if: github.ref == 'refs/heads/main' && inputs.mode != 'domains'
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.mode == 'listen' && 20 || 10 }}
+    timeout-minutes: ${{ inputs.mode == 'standby' && 40 || inputs.mode == 'listen' && 20 || 10 }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -45,12 +45,21 @@ jobs:
       - name: Check mailbox provider without connecting to Telegram
         if: inputs.mode == 'probe'
         run: node qa/mail-smoke.mjs
+      - name: Connect button dispatch on the production Worker
+        if: github.event_name == 'schedule' || inputs.mode == 'connect' || inputs.mode == 'listen'
+        continue-on-error: ${{ inputs.mode != 'connect' }}
+        run: node connect-dispatch.mjs
+        env:
+          CONNECT_NOW: ${{ inputs.mode == 'connect' }}
+          GH_DISPATCH_TOKEN: ${{ secrets.GH_DISPATCH_TOKEN }}
+          VPN_CONTROL: ${{ secrets.VPN_CONTROL }}
       - name: Deliver mailbox requests and check for queued VPN work
         id: mailbox
-        if: github.event_name == 'schedule' || github.event_name == 'repository_dispatch' || inputs.mode == 'requests' || inputs.mode == 'listen'
+        if: github.event_name == 'schedule' || github.event_name == 'repository_dispatch' || inputs.mode == 'requests' || inputs.mode == 'listen' || inputs.mode == 'standby'
         run: node mail-runner.mjs --mail-only
         env:
-          WAIT_FOR_VPN: ${{ inputs.mode == 'listen' }}
+          WAIT_FOR_VPN: ${{ inputs.mode == 'listen' || inputs.mode == 'standby' }}
+          STANDBY: ${{ inputs.mode == 'standby' }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           VPN_CONTROL: ${{ secrets.VPN_CONTROL }}
       - name: Install Playwright only for browser work

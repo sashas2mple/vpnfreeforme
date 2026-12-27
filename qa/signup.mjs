@@ -3,6 +3,30 @@ import {randomUUID} from "node:crypto";
 import {chromium} from "playwright";
 import {init,handle,message,password} from "../bot.mjs";
 import {fixture,origin} from "./inbox.mjs";
+import {requestTrial} from "../vpn-runner.mjs";
+
+// No network. The page and its reply are generated entirely in memory.
+async function isolatedDialog(browser) {
+  const context=await browser.newContext({offline:true,serviceWorkers:"block",viewport:{width:390,height:844}});
+  try {
+    await context.route("**/*",route=>route.abort());
+    const page=await context.newPage();
+    const html='<button data-open-trial>Header duplicate</button>'+
+      '<main><button data-open-trial onclick="document.querySelector(\'dialog\').showModal()">3 дня бесплатно</button></main>'+
+      '<form data-guest-form="order"><input type="email"><button>Оплатить</button></form>'+
+      '<dialog id="trial-dialog"><form data-guest-form="trial" onsubmit="event.preventDefault();this.hidden=true;document.querySelector(\'h2\').hidden=false">'+
+      '<input type="email" name="email"><button type="submit">Получить на почту</button></form>'+
+      '<h2 data-sent-title hidden>Проверьте почту</h2></dialog>';
+    // Replace navigation before calling the form code. No live origin is contacted.
+    page.goto=async()=>{await page.setContent(html);return {status:()=>200,ok:()=>true}};
+    page.url=()=>"https://power-vp.pro/";
+    let starts=0;
+    const report=await requestTrial(page,"user@inbox.invalid",async()=>{starts++},AbortSignal.timeout(10000),{});
+    assert.equal(report.outcome,"sent");
+    assert.equal(starts,1);
+    assert.equal(await page.locator('form[data-guest-form="order"] input').inputValue(),"");
+  } finally {await context.close()}
+}
 
 // Test-only adapter. Each job uses its own memory-only inbox and isolated browser.
 async function exercise(browser, box) {
@@ -69,6 +93,8 @@ const main=async()=>{
   console.log("PASS  One private button, blocked stranger and duplicate clicks");
   const browser=await chromium.launch({headless:true});
   try {
+    await isolatedDialog(browser);
+    console.log("PASS  Isolated trial dialog and separate order form");
     const boxes=[fixture(),fixture()];
     assert.notEqual(boxes[0].address,boxes[1].address);
     await Promise.all(queue.splice(0).map((job,i)=>processJob(browser,job,boxes[i])));

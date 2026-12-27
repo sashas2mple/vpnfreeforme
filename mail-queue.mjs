@@ -85,6 +85,13 @@ export function mailControl(state,path,body,now) {
     return {ok:true,sitePassword:box.sitePassword};
   }
   if (path!=="/mail/finish") return {ok:false};
+  // A verified inbox can still receive manual confirmation if the page never opened.
+  const prepared=task.autoVpn && !task.resume && !!box.address && !box.vpnRequested &&
+    body.prepared===true && body.success===false;
+  if (prepared) {
+    box.ready=true;
+    box.manualTrial=true;
+  }
   const url=task.autoVpn && box.vpnRequested ? subscription(body.url) : null;
   const ok=body.success===true && !!box.address && (task.autoVpn ? !!url : body.url===undefined);
   releaseTask(box);
@@ -99,5 +106,5 @@ export function mailControl(state,path,body,now) {
     }
   } else box.problem=task.autoVpn ? "vpn" : true;
   // Only the current, consumed lease may send a failure notice.
-  return {ok,accepted:true};
+  return {ok,accepted:true,...(prepared ? {prepared:true} : {})};
 }

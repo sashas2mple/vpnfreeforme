@@ -79,7 +79,7 @@ function showMailbox(state,id,box,note="") {
     {protect_content:true,parse_mode:"HTML",reply_markup:{inline_keyboard:[
       [{text:"Скопировать адрес",copy_text:{text:box.address}}],
       [{text:"Скопировать пароль",copy_text:{text:box.sitePassword}}],
-      ...(box.vpnRequested && !box.vpnPasswordStarted && !box.vpnIssued
+      ...((box.vpnRequested || box.manualTrial) && !box.vpnPasswordStarted && !box.vpnIssued
         ? [[{text:"Продолжить по письму",callback_data:"resume:"+box.local}]] : []),
       [{text:CHECK,callback_data:"check:"+box.local}]
     ]}});
@@ -151,7 +151,8 @@ function requestStatus(user,now,admin) {
     const minutes=Math.max(0,Math.floor((now-(task.queuedAt ?? task.expires-86400000))/60000));
     const wait=minutes ? minutes+" мин." : "меньше минуты.";
     const hint=admin && minutes>=2 ? "\nЧтобы обработать очередь сейчас, выбери Run workflow → requests в https://github.com/sashas2mple/vpnfreeforme/actions/workflows/mail.yml" : "";
-    return (task.autoVpn ? "Запрос VPN" : "Почтовый запрос")+" ждёт запуска GitHub Actions "+wait+hint;
+    const issue=task.dispatchProblem ? "\nАвтозапуск не подтверждён ("+task.dispatchProblem+")." : "";
+    return (task.autoVpn ? "Запрос VPN" : "Почтовый запрос")+" ждёт запуска GitHub Actions "+wait+issue+hint;
   }
   if (box?.problem==="vpn") return box.vpnPasswordStarted
     ? "Проверь личный кабинет. Открой данные ящика через /mail."
@@ -270,8 +271,12 @@ export function handle(state, update, now = Date.now(), issuer = null) {
     const target=(resumeButton || check) && selected?.[2];
     if (resumeButton) {
       const previous=[active,...(user.history || [])].find(box=>box?.local===target);
-      if (!previous?.vpnRequested || !previous.ready || previous.vpnIssued) return reply("Эта заявка больше недоступна.");
+      if ((!previous?.vpnRequested && !previous?.manualTrial) || !previous.ready || previous.vpnIssued) return reply("Эта заявка больше недоступна.");
       if (previous.vpnPasswordStarted) return vpnRecovery(id,previous,"account");
+      if (previous.manualTrial) {
+        previous.vpnRequested=true;
+        delete previous.manualTrial;
+      }
     }
     if (target && target!==active?.local) {
       const index=user.history?.findIndex(b=>b.local===target) ?? -1;

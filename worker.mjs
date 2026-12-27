@@ -38,19 +38,22 @@ async function store(env, action) {
   throw Error("Write contention");
 }
 
-async function dispatchMail(env) {
-  const {GH_REPO,GH_DISPATCH_TOKEN}=env;
-  if (!GH_DISPATCH_TOKEN || !/^[\w-]+\/[\w.-]+$/.test(GH_REPO)) return;
+// Dispatch exactly the production queue workflow. Never send chat/job data to GitHub.
+async function dispatchMail(env,token) {
+  if (!token || !/^[\w-]+\/[\w.-]+$/.test(env.GH_REPO)) return "unconfigured";
   try {
-    const response=await fetch("https://api.github.com/repos/"+GH_REPO+"/dispatches",{
-      method:"POST",redirect:"error",signal:AbortSignal.timeout(8000),
+    const response=await fetch("https://api.github.com/repos/"+env.GH_REPO+"/actions/workflows/mail.yml/dispatches",{
+      method:"POST",redirect:"error",signal:AbortSignal.timeout(5000),
       headers:{"User-Agent":"VPNFreeForMe/1.0",Accept:"application/vnd.github+json",
-        Authorization:"Bearer "+GH_DISPATCH_TOKEN,"Content-Type":"application/json"},
-      body:JSON.stringify({event_type:"run-vpn"})
+        Authorization:"Bearer "+token,"Content-Type":"application/json"},
+      body:JSON.stringify({ref:"main",inputs:{mode:"requests"}})
     });
-    if (!response.ok) console.warn("Queue dispatch HTTP",response.status);
+    if (response.ok) return "accepted";
+    console.warn("Queue dispatch HTTP",response.status);
+    return "HTTP "+response.status;
   } catch {
     console.warn("Queue dispatch failed, scheduled pickup remains enabled");
+    return "network";
   }
 }
 
@@ -77,7 +80,7 @@ export default {
     }
     const webhook = path === "/telegram";
     const controls=["/setup","/claim","/health","/mail/pull","/mail/reserve","/mail/start","/mail/report","/mail/current","/mail/password","/mail/finish"];
-    if (req.method !== "POST" || (!webhook && !controls.includes(path))) return new Response(null,{status:404});
+    if (req.method !== "POST" || (!webhook && path!=="/dispatch/setup" && !controls.includes(path))) return new Response(null,{status:404});
     try {
       if (!env.CONTROL || !env.DATA_KEY) throw Error("Configuration");
       const secret = Array.from(await digest("telegram:" + env.CONTROL), b=>b.toString(16).padStart(2,"0")).join("");
@@ -86,6 +89,20 @@ export default {
       if (!valid) return new Response(null,{status:403});
       const body = await req.json().catch(()=>null);
       if (!body || typeof body!=="object" || Array.isArray(body)) return new Response(null,{status:400});
+      // Only the existing authenticated control channel can install a repository secret.
+      // The key is encrypted alongside bot state, never placed on mailboxes or leases.
+      if (path==="/dispatch/setup") {
+        if (!env.GH_REPO || body.repo!==env.GH_REPO || typeof body.token!=="string" ||
+            !/^github_pat_[A-Za-z0-9_]{32,255}$/.test(body.token)) return new Response(null,{status:400});
+        const changed=await store(env,state=>{
+          if (!state) throw Error("Setup required");
+          const changed=state.dispatchToken!==body.token;
+          state.dispatchToken=body.token;
+          return {value:changed};
+        });
+        const status=body.connect===true ? await dispatchMail(env,env.GH_DISPATCH_TOKEN || body.token) : "saved";
+        return Response.json({changed,status},{headers:{"Cache-Control":"no-store"}});
+      }
       let result = await store(env, state => {
         if (path === "/health") return {value:{ready:!!state,count:state ? Object.keys(state.users).length : 0}};
         if (path === "/setup") {
@@ -102,12 +119,24 @@ export default {
         const now=Date.now();
         if(path.startsWith("/mail/")) return {value:mailControl(state,path,body,now)};
         const reply=handle(state,body,now);
-        return {value:reply?.mail ? {dispatch:true,reply:enqueue(state,reply,now)} : reply};
+        if (!reply?.mail) return {value:reply};
+        return {value:{dispatch:true,id:reply.id,lease:reply.mail.lease,
+          token:env.GH_DISPATCH_TOKEN || state.dispatchToken,reply:enqueue(state,reply,now)}};
       });
       // store() may retry the action. Dispatch only for the winning DB revision.
       if (webhook && result?.dispatch) {
-        if (ctx?.waitUntil) ctx.waitUntil(dispatchMail(env));
-        else await dispatchMail(env);
+        const status=await dispatchMail(env,result.token);
+        if (status==="accepted") {
+          result.reply.text+="\nGitHub принял запуск обработчика.";
+        } else {
+          const detail=status==="unconfigured" ? "нет настройки" : status==="network" ? "нет ответа" : status;
+          result.reply.text+="\nGitHub не подтвердил запуск ("+detail+"). Заявка сохранена, обработка по расписанию может занять несколько часов.";
+          await store(env,state=>{
+            const box=state.users[result.id]?.box;
+            if (box?.pending && box.lease===result.lease) box.pending.dispatchProblem=detail;
+            return {value:true};
+          }).catch(()=>{});
+        }
         result=result.reply;
       }
       if (!result) return new Response("OK");

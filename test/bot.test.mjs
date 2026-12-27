@@ -117,11 +117,18 @@ test("webhook authentication, encryption, replays and idempotent notice",async t
   let count=0;
   const dispatches=[];
   env.GH_REPO="example/project";
-  env.GH_DISPATCH_TOKEN="local-stub";
+  const dispatchToken="github_pat_"+"x".repeat(55);
+  const setupDispatch={repo:env.GH_REPO,token:dispatchToken};
+  assert.equal((await call("dispatch/setup",setupDispatch,false)).status,403);
+  assert.equal((await call("dispatch/setup",{...setupDispatch,repo:"other/repo"})).status,400);
+  assert.equal((await call("dispatch/setup",setupDispatch)).status,200);
+  assert.ok(!db.prepare("SELECT payload FROM bot_state").get().payload.includes(dispatchToken));
+  let dispatchStatus=204;
   t.mock.method(globalThis,"fetch",async (url,options)=>{
     if(url.startsWith("https://api.github.com/")) {
+      assert.ok(options.headers.Authorization==="Bearer "+dispatchToken);
       dispatches.push({url,body:JSON.parse(options.body)});
-      return new Response(null,{status:204});
+      return new Response(null,{status:dispatchStatus});
     }
     if(url.endsWith("/accounts")) count++;
     if(url.endsWith("/domains")) return Response.json({"hydra:member":[{domain:"mail.test",isActive:true}]});
@@ -135,13 +142,16 @@ test("webhook authentication, encryption, replays and idempotent notice",async t
   const results=await Promise.all([call("telegram",request),call("telegram",msg(1,"/mail"))]);
   const responses=await Promise.all(results.map(r=>r.text()));
   assert.equal(responses.filter(r=>r==="OK").length,1);
-  assert.deepEqual(dispatches,[{url:"https://api.github.com/repos/example/project/dispatches",body:{event_type:"run-vpn"}}]);
+  assert.deepEqual(dispatches,[{url:"https://api.github.com/repos/example/project/actions/workflows/mail.yml/dispatches",body:{ref:"main",inputs:{mode:"requests"}}}]);
   const reply=JSON.parse(responses.find(r=>r!=="OK"));
   assert.equal(reply.chat_id,"1");
   assert.match(reply.text,/Запрос принят/);
+  assert.match(reply.text,/GitHub принял запуск/);
+  assert.ok(!JSON.stringify(reply).includes(dispatchToken));
   assert.equal((await call("mail/pull",{},false)).status,403);
   const control=async (path,body={})=>(await call(path.slice(1),body)).json();
   const {job}=await control("/mail/pull");
+  assert.ok(!JSON.stringify(job).includes(dispatchToken));
   assert.equal(job.id,"1");
   assert.equal((await control("/mail/pull")).job,null);
   const delivered=[];
@@ -156,7 +166,9 @@ test("webhook authentication, encryption, replays and idempotent notice",async t
   assert.equal(dispatches.length,1);
   await call("telegram",msg(1,"/forget"));
   await call("setup",config);
-  assert.match((await (await call("telegram",msg(1,"/newmail"))).json()).text,/Запрос принят/);
+  dispatchStatus=403;
+  assert.match((await (await call("telegram",msg(1,"/newmail"))).json()).text,/HTTP 403/);
+  assert.match((await (await call("telegram",msg(1,"/status"))).json()).text,/HTTP 403/);
   const second=(await control("/mail/pull")).job;
   assert.notEqual(second.mail.local,job.mail.local);
   assert.equal(count,1);

@@ -202,6 +202,25 @@ test("a recovery button is scoped to the original mailbox, even after changing b
   assert.equal(control("/mail/password",{id:"2",lease:job.mail.lease}).ok,false);
 });
 
+test("an unsubmitted trial preserves the verified inbox for explicit manual recovery",async t=>{
+  const {state,pull,control,user,delivery,send,now}=fixture(t);
+  const job=pull();
+  reserve(job,control);
+  await processMail(job,control,send,async()=>{
+    Object.assign(job.mail,{address:user.box.address,ready:true});
+    throw Object.assign(Error("do not print"),{stage:"trial form",preflight:{step:"dialog",http:200,timeout:true}});
+  });
+  assert.match(delivery[0].text,/форма пробного доступа не появилась/);
+  assert.match(delivery[0].text,/Загрузка страницы — HTTP 200/);
+  assert.ok(!delivery[0].text.includes("do not print"));
+  assert.equal(user.box.ready,true);
+  assert.equal(user.box.vpnRequested,undefined);
+  const data=delivery[0].reply_markup.inline_keyboard.flat().find(b=>b.callback_data?.startsWith("resume:")).callback_data;
+  const request=handle(state,{update_id:99,callback_query:{from:{id:2},message:{chat:{id:2,type:"private"}},data}},now);
+  enqueue(state,request,now);
+  assert.equal(pull().resume,true);
+});
+
 test("failure notice is private, consumed once and never contains exception details",async t=>{
   const {pull,control,send,delivery,user,input}=fixture(t);
   const job=pull();
