@@ -62,7 +62,7 @@ test("new provider domains, unique confirmation and exact subscription hosts",()
   assert.equal(confirmation({...mail,from:{address:"a@b@power-app.io"}}),undefined);
   assert.equal(confirmation({...mail,text:link+"2"}),undefined);
   for(const bad of [link.replace("app.io","app.io.invalid"),link.replace("app.io","app.io@other.invalid"),
-    link+"&%72edirect=https%3A%2F%2Fother.invalid",link+"#wrong"]) {
+    link+"&%72edirect=https%3A%2F%2Fother.invalid"]) {
     assert.equal(confirmation({...mail,html:[bad]}),undefined);
   }
   const nord="https://s.powernord.pro/padBJV123456";

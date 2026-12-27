@@ -23,11 +23,25 @@ test("reject untrusted or ambiguous buttons without publishing their contents",(
   check(anchor("https://power-app.io/confirm?redirect=https%3A%2F%2Fexample.org"),"destination");
   check(anchor("https://power-app.io/order/"),"unrelated");
   check(anchor("http://power-app.io/confirm"),"scheme");
-  check(anchor(button+"#wrong"),"fragment");
   check(anchor(button+"%ZZ"),"malformed");
   check(anchor(button+"x".repeat(2048)),"length");
   assert.equal(confirmation({from:"bad@evil.test",html:anchor(button)}),undefined);
   assert.equal(confirmation({from,html:'<a href="'+button+'">Новости</a>'}),undefined);
+});
+
+test("open the full trusted button URL, leaving the provider's fragment opaque",()=>{
+  const base="https://power-app.io/";
+  for (const fragment of ["#short","#/signup/setup?email=a%40b.test&key=x%2Fy%3D",
+    "#access_token=a.b-c_d&state=xyz","#opaque%FF","#"+"a".repeat(2100)]) {
+    const url=base+fragment;
+    assert.equal(confirmation({from,html:anchor(url.replaceAll("&","&amp;"))}),url);
+    assert.equal(confirmation({from,text:action+" "+url}),url);
+  }
+  assert.equal(confirmation({from,html:anchor(button+"#short"),text:button}),button+"#short");
+  assert.equal(confirmation({from,html:anchor(base+"#one")+'<a href="https://power-vp.pro/#help">FAQ</a>'}),base+"#one");
+  assert.equal(confirmation({from,html:anchor(button+"#short"),text:button+"#other"}),undefined);
+  assert.equal(confirmation({from,html:anchor("https://evil.invalid/#/confirm")}),undefined);
+  assert.equal(confirmation({from,html:anchor(base+"#one")+anchor(base+"#two")}),undefined);
 });
 
 test("keep the original confirmation URL with a verified account return",()=>{

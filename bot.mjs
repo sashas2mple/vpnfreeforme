@@ -360,7 +360,6 @@ const mailIssues={
   scheme:"В кнопке письма нет полного адреса с HTTPS. Переход не выполнялся.",
   malformed:"Не удалось прочитать адрес кнопки из-за его формата или кодировки.",
   length:"Адрес подтверждения длиннее 2048 символов. Переход не выполнялся.",
-  fragment:"Бот не распознал часть ссылки после знака #. Переход не выполнялся.",
   destination:"В ссылке указан переход за пределы разрешённых страниц VPN или вложенный адрес. Переход не выполнялся.",
   unrelated:"Ссылка ведёт на оплату, выход, отписку или файл. Она не подходит для подтверждения.",
   ambiguous:"В письме несколько разных ссылок подтверждения. Не могу безопасно выбрать одну."
@@ -401,17 +400,16 @@ function allowedReturn(value,origin) {
   return providerPage(target) && /^\/(?:(?:my|account|cabinet|dashboard)\/?)?$/i.test(target.pathname);
 }
 
-function confirmationProblem(u,button) {
+function confirmationProblem(u) {
   if (!providerPage(u)) return "host";
-  if (u.href.length>2048) return "length";
+  // The provider's browser app owns the fragment. Keep it intact, including
+  // opaque tokens, encoded characters and client-side routes.
+  const requestURL=u.href.split("#",1)[0];
+  if (requestURL.length>2048) return "length";
   const path=decodeURIComponent(u.pathname);
-  const fragment=decodeURIComponent(u.hash);
-  if (/[\u0000-\u001f\u007f\\]/.test(decodeURIComponent(u.href))) return "malformed";
+  if (/[\u0000-\u001f\u007f\\]/.test(decodeURIComponent(requestURL))) return "malformed";
   if (/unsubscribe|logout|\/(?:pay|order|delete)(?:\/|$)|\.(?:png|jpg|svg|gif)$/i.test(path)) return "unrelated";
   if (/redirect|return[_-]?url|\/\/|%2f|%5c/i.test(path)) return "destination";
-  if (fragment && !/^#\/?(?:confirm|verify|activate|trial|set[-_]?password)(?:[/?=]|$)/i.test(fragment) &&
-      !(button && actionPath.test(path) && /^#[\w-]{16,512}$/.test(fragment))) return "fragment";
-  if (/redirect|return[_-]?url|\/\/|%2f|%5c/i.test(fragment)) return "destination";
   let hasReturn=false;
   for (const [name,value] of u.searchParams) {
     if (returnParam.test(name)) {
@@ -437,26 +435,28 @@ export function inspectConfirmation(msg) {
   const visible=html.replace(/<[^>]*>/g," ");
   const context=decodeMailEntities([msg.subject,text,visible].join(" "));
   const candidates=new Set();
+  const buttonBases=new Set();
   let reason="unrecognized",buttonIssue=false;
-  function consider(raw,button=false) {
+  function consider(raw,button=false,plain=false) {
     function reject(issue) {
       if (!buttonIssue) reason=issue;
       if (button) buttonIssue=true;
     }
     const value=decodeMailEntities(raw).trim();
     if (!/^https:\/\//i.test(value)) return button && reject("scheme");
-    if (value.length>2048) return reject("length");
     if (/[\s\\\u0000-\u001f]/.test(value)) return reject("malformed");
     try {
       const u=new URL(value);
       const action=actionPath.test(u.pathname+u.hash) ||
         [...u.searchParams].some(([name,v])=>actionPath.test(name) || (/^(action|mode)$/i.test(name) && actionPath.test(v)));
       const key=[...u.searchParams].some(([k,v])=>/^(?:token|confirm_code|verify_code|activation_key|code|key)$/i.test(k) && v);
-      if (!button && !action && !(key && actionLabel.test(context))) return;
+      const hashCopy=plain && u.hash && (!buttonBases.size || buttonBases.has(u.href.split("#",1)[0]));
+      if (!button && !action && !((key || hashCopy) && actionLabel.test(context))) return;
       if (!button && !actionLabel.test(context) && !/confirm|verify|activate/i.test(u.pathname+u.search)) return;
-      const issue=confirmationProblem(u,button);
+      const issue=confirmationProblem(u);
       if (issue) return reject(issue);
-      if (!action && !key && (!button || (u.pathname==="/" && !u.search))) return;
+      if (!action && !key && !u.hash && (!button || (u.pathname==="/" && !u.search))) return;
+      if (button && u.hash) buttonBases.add(u.href.split("#",1)[0]);
       candidates.add(u.href);
     } catch {if (button) reject("malformed")}
   }
@@ -468,9 +468,12 @@ export function inspectConfirmation(msg) {
     consider(href[1]??href[2]??href[3],actionLabel.test(label));
   }
   for (const item of (text+"\n"+visible).match(/https:\/\/[^\s"'<>]+/gi) || []) {
-    consider(item.replace(/[.,);»\]]+$/,""));
+    consider(item.replace(/[.,);»\]]+$/,""),false,true);
   }
   if (buttonIssue) return {reason};
+  // A plain-text copy can omit the fragment from the HTML button.
+  // Never choose between two different complete confirmation links.
+  for (const base of buttonBases) candidates.delete(base);
   if (candidates.size===1) return {link:[...candidates][0]};
   return {reason:candidates.size>1 ? "ambiguous" : reason};
 }
