@@ -2,7 +2,8 @@ import {SITE,subscription} from "./bot.mjs";
 import {runAutoVpn} from "./vpn-runner.mjs";
 
 async function control(path,body={}) {
-  const response=await fetch(SITE+"/personal"+path,{
+  const queue=process.env.WEB_GUEST==="true" ? "/guest" : "/personal";
+  const response=await fetch(SITE+queue+path,{
     method:"POST",redirect:"error",signal:AbortSignal.timeout(12000),
     headers:{"Content-Type":"application/json",Authorization:"Bearer "+process.env.VPN_CONTROL},
     body:JSON.stringify(body)

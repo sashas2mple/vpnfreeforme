@@ -1,9 +1,15 @@
 name: Personal web request
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      guest:
+        description: Process the second private queue
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
-  group: personal-web
+  group: ${{ inputs.guest && 'guest-web' || 'personal-web' }}
   cancel-in-progress: false
 jobs:
   web:
@@ -25,3 +31,4 @@ jobs:
         run: node personal-runner.mjs
         env:
           VPN_CONTROL: ${{ secrets.VPN_CONTROL }}
+          WEB_GUEST: ${{ inputs.guest }}

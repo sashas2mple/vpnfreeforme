@@ -40,7 +40,7 @@ async function store(env, action, slot=1) {
 }
 
 // Dispatch exactly the production queue workflow. Never send chat/job data to GitHub.
-async function dispatchMail(env,token,personal=false) {
+async function dispatchMail(env,token,personal=false,guest=false) {
   if (!token || !/^[\w-]+\/[\w.-]+$/.test(env.GH_REPO)) return "unconfigured";
   try {
     const workflow=personal ? "personal.yml" : "mail.yml";
@@ -48,7 +48,7 @@ async function dispatchMail(env,token,personal=false) {
       method:"POST",redirect:"error",signal:AbortSignal.timeout(5000),
       headers:{"User-Agent":"VPNFreeForMe/1.0",Accept:"application/vnd.github+json",
         Authorization:"Bearer "+token,"Content-Type":"application/json"},
-      body:JSON.stringify(personal ? {ref:"main"} : {ref:"main",inputs:{mode:"requests"}})
+      body:JSON.stringify(personal ? (guest ? {ref:"main",inputs:{guest:true}} : {ref:"main"}) : {ref:"main",inputs:{mode:"requests"}})
     });
     if (response.ok) return "accepted";
     console.warn("Queue dispatch HTTP",response.status);
@@ -62,11 +62,13 @@ async function dispatchMail(env,token,personal=false) {
 export default {
   async fetch(req, env, ctx) {
     const path = new URL(req.url).pathname;
-    if (path.startsWith("/personal/")) {
+    const guest=path.startsWith("/guest/");
+    if (guest || path.startsWith("/personal/")) {
       try {
-        return await personalRequest(req,env,path.slice(10),{
-          write:action=>store(env,action,2),
-          dispatch:async()=>dispatchMail(env,env.GH_DISPATCH_TOKEN || await store(env,s=>({value:s?.dispatchToken})),true),
+        const access={CONTROL:env.CONTROL,PERSONAL_HASH:guest ? env.GUEST_HASH : env.PERSONAL_HASH};
+        return await personalRequest(req,access,path.slice(guest ? 7 : 10),{
+          write:action=>store(env,action,guest ? 3 : 2),
+          dispatch:async()=>dispatchMail(env,env.GH_DISPATCH_TOKEN || await store(env,s=>({value:s?.dispatchToken})),true,guest),
           digest,matches
         });
       } catch { return new Response(null,{status:503}); }

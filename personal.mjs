@@ -1,7 +1,7 @@
 import {password,subscription,releaseTask} from "./bot.mjs";
 import {mailControl} from "./mail-queue.mjs";
 
-// A single private Apps Script client. This module gets a store bound to row 2.
+// The worker binds a private Apps Script client to one row and one key hash.
 // It cannot select Telegram users or read credentials from row 1.
 const webErrors=new Set(["mailbox","form","challenge","rejected","missing","confirmation","account","browser","failed","dispatch","expired"]);
 function webView(user,now) {
