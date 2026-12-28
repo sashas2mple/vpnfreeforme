@@ -1,6 +1,7 @@
 import {lookupDemo} from "./demo.mjs";
 import {init, handle} from "./bot.mjs";
 import {enqueue,mailControl} from "./mail-queue.mjs";
+import {personalRequest} from "./personal.mjs";
 const enc = new TextEncoder();
 async function digest(value) {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(value)));
@@ -11,11 +12,11 @@ async function matches(value, expected) {
   return a.reduce((n, v, i) => n | (v ^ b[i]), 0) === 0;
 }
 
-async function store(env, action) {
+async function store(env, action, slot=1) {
   if (!env.DATA_KEY) throw Error("Missing data key");
   const key = await crypto.subtle.importKey("raw",await digest(env.DATA_KEY),"AES-GCM",false,["encrypt","decrypt"]);
   for (let i=0;i<5;i++) {
-    const row = await env.DB.prepare("SELECT revision,payload FROM bot_state WHERE id=1").first();
+    const row = await env.DB.prepare("SELECT revision,payload FROM bot_state WHERE id=?").bind(slot).first();
     let state;
     if (row) {
       const raw = Uint8Array.from(atob(row.payload), c => c.charCodeAt(0));
@@ -31,22 +32,23 @@ async function store(env, action) {
     let binary = String.fromCharCode(...iv);
     for (let j=0;j<data.length;j+=8192) binary += String.fromCharCode(...data.subarray(j,j+8192));
     const payload = btoa(binary);
-    const stmt = row ? env.DB.prepare("UPDATE bot_state SET payload=?,revision=revision+1 WHERE id=1 AND revision=?").bind(payload,row.revision)
-      : env.DB.prepare("INSERT OR IGNORE INTO bot_state VALUES (1,1,?)").bind(payload);
+    const stmt = row ? env.DB.prepare("UPDATE bot_state SET payload=?,revision=revision+1 WHERE id=? AND revision=?").bind(payload,slot,row.revision)
+      : env.DB.prepare("INSERT OR IGNORE INTO bot_state VALUES (?,1,?)").bind(slot,payload);
     if ((await stmt.run()).meta.changes === 1) return result.value;
   }
   throw Error("Write contention");
 }
 
 // Dispatch exactly the production queue workflow. Never send chat/job data to GitHub.
-async function dispatchMail(env,token) {
+async function dispatchMail(env,token,personal=false) {
   if (!token || !/^[\w-]+\/[\w.-]+$/.test(env.GH_REPO)) return "unconfigured";
   try {
-    const response=await fetch("https://api.github.com/repos/"+env.GH_REPO+"/actions/workflows/mail.yml/dispatches",{
+    const workflow=personal ? "personal.yml" : "mail.yml";
+    const response=await fetch("https://api.github.com/repos/"+env.GH_REPO+"/actions/workflows/"+workflow+"/dispatches",{
       method:"POST",redirect:"error",signal:AbortSignal.timeout(5000),
       headers:{"User-Agent":"VPNFreeForMe/1.0",Accept:"application/vnd.github+json",
         Authorization:"Bearer "+token,"Content-Type":"application/json"},
-      body:JSON.stringify({ref:"main",inputs:{mode:"requests"}})
+      body:JSON.stringify(personal ? {ref:"main"} : {ref:"main",inputs:{mode:"requests"}})
     });
     if (response.ok) return "accepted";
     console.warn("Queue dispatch HTTP",response.status);
@@ -60,6 +62,15 @@ async function dispatchMail(env,token) {
 export default {
   async fetch(req, env, ctx) {
     const path = new URL(req.url).pathname;
+    if (path.startsWith("/personal/")) {
+      try {
+        return await personalRequest(req,env,path.slice(10),{
+          write:action=>store(env,action,2),
+          dispatch:async()=>dispatchMail(env,env.GH_DISPATCH_TOKEN || await store(env,s=>({value:s?.dispatchToken})),true),
+          digest,matches
+        });
+      } catch { return new Response(null,{status:503}); }
+    }
     if (req.method === "GET" && path === "/") return new Response("VPN • Telegram bot");
     if (req.method === "GET" && path === "/happ/") return new Response(HAPP_PAGE, {headers:{
       "Content-Type":"text/html; charset=utf-8", "Referrer-Policy":"no-referrer","Cache-Control":"no-store",

@@ -1,0 +1,27 @@
+name: Personal web request
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency:
+  group: personal-web
+  cancel-in-progress: false
+jobs:
+  web:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Prepare browser
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund --no-save playwright@1.66.0
+          ./node_modules/.bin/playwright install --only-shell chromium
+      - name: Process one private web request
+        run: node personal-runner.mjs
+        env:
+          VPN_CONTROL: ${{ secrets.VPN_CONTROL }}
